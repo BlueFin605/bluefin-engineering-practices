@@ -130,6 +130,10 @@ The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash cal
 - **Loop guards.** After 3 identical blocks while Claude Code reports `stop_hook_active`, the hook allows the stop and tells the agent to stop and ask the human owner, so a stuck agent cannot loop forever.
 - **Deadline.** One run has a total budget (`deadlineMs`). Checks and reviews are not started with too little time left, and each is capped to the time remaining. Work cut short is reported to the user, not treated as a failure.
 
+## Upgrading
+
+Plan task `owner` values are now `claude` | `human`. A `plan.yaml` using any other value fails validation; change those tasks to `owner: human`. To keep an existing tracker label on human tasks, set `humanLabel` in `BEP_CONFIG` to that label. Tickets already created are not relabelled.
+
 ## Scripts
 
 | Command | Runs |

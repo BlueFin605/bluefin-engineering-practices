@@ -123,7 +123,22 @@ describe('syncPlan', () => {
     await syncPlan(planPath, { ...opts(mockFetch()), humanOwner: 'Pat' });
     const posts = calls.filter((c) => c.method === 'POST').map((c) => JSON.stringify(c.body.fields.description));
     expect(posts[3]).toContain('needs: Pat. After: BEP-3.');
-    expect(posts.join('')).not.toContain('Pat-x');
+    expect(posts[4]).toContain('needs: Pat. After: BEP-99.');
+    expect(posts.join('')).not.toContain('human owner');
+  });
+
+  it('puts a configured humanLabel on human tasks at create, and add/remove on update', async () => {
+    await syncPlan(planPath, { ...opts(mockFetch()), humanLabel: 'owner-x' });
+    const posts = calls.filter((c) => c.method === 'POST').map((c) => c.body.fields);
+    expect(posts[2].labels).toEqual(['init-sync-test']);
+    expect(posts[3].labels).toEqual(['init-sync-test', 'owner-x']);
+    expect(posts[4].labels).toContain('owner-x');
+    expect(posts.flatMap((f) => f.labels)).not.toContain('human');
+    calls.length = 0;
+    await syncPlan(planPath, { ...opts(mockFetch()), humanLabel: 'owner-x' });
+    const puts = Object.fromEntries(calls.filter((c) => c.method === 'PUT').map((c) => [c.url.split('/').pop(), c.body]));
+    expect(puts['BEP-3'].update.labels).toEqual([{ add: 'init-sync-test' }, { remove: 'owner-x' }]);
+    expect(puts['BEP-4'].update.labels).toEqual([{ add: 'init-sync-test' }, { add: 'owner-x' }]);
   });
 
   it('is idempotent: a re-run only PUTs (plus the orphan search)', async () => {
