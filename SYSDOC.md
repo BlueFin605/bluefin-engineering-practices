@@ -1,0 +1,75 @@
+# bluefin-engineering-practices
+
+Practices as markdown pieces, plus the Claude Code hooks that load and enforce them. Node.js (ESM, `>=20`), vitest, eslint. Setup and options are in [README.md](README.md); event semantics are in [core/events.md](core/events.md).
+
+## Layers
+
+```mermaid
+flowchart LR
+    CC["Claude Code hook<br/>Stop / PostToolUse"] --> CLI["hooks/cli.js<br/>config + stdin"]
+    CLI --> RUN["hooks/run.js<br/>runHook"]
+    RUN --> AD["adapters<br/>payload to events"]
+    AD --> H["handlers<br/>one per event"]
+    H --> L["loader<br/>pieces"]
+    H --> G["gates<br/>run checks"]
+    H --> R["reviewer<br/>claude -p"]
+    H --> J["jira client"]
+    RUN --> LOG["log.jsonl"]
+```
+
+| Path | Role |
+|---|---|
+| `core/hooks/stop.js`, `post-tool-use.js` | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
+| `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error is swallowed (fail open) and exit is always 0. |
+| `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
+| `core/hooks/core-adapter.js` | Built-in adapter: `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
+| `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). |
+| `core/hooks/dod.js` | Definition-of-Done gate: change detection, branch rule, loop guard. |
+| `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`. |
+| `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff, post one comment. |
+| `core/hooks/limits.js` | Default timeouts and deadline helper. |
+| `core/loader/` | Parses pieces and selects them by event and changed paths. |
+| `core/gates/` | Runs piece checks with per-check timeout and the run deadline. |
+| `core/reviewer.js` | One `claude -p` run per review, structured output. |
+| `core/jira/` | Small Jira REST client and credential lookup. |
+| `core/state.js` | Atomic JSON state files (temp file plus rename), since hooks may run in parallel. |
+| `core/log.js`, `log-summary.js` | JSONL event log and its Markdown report. |
+| `adapters/aidlc/` | Optional adapter for the AI-DLC workflow (see its README). |
+| `practices/` | The pieces: `definition-of-done/`, `work-breakdown/` (plus validator, schema, Jira sync). |
+
+## Events
+
+Four neutral events: `plan.drafted`, `plan.approved`, `task.closing`, `pr.changed`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
+
+## Loader
+
+Pieces are markdown files with YAML frontmatter (`id`, `events`, optional `paths` and `check`), found recursively under each pack and profile directory. Malformed pieces fail loudly with the file name. Selection is by event, then by glob match against repo-relative changed files; a piece with no `paths` always matches. Pieces load lazily, once per run, so a no-change Stop costs nothing.
+
+## Gates
+
+`task.closing` scans the repo and its initialised submodules with a few cheap `git status` calls, fingerprints the state, and allows immediately when nothing changed. Otherwise it runs each matching piece's `check` in the nearest package directory, caches the passing diff hash (an unchanged diff is not re-checked), and blocks with the failing output tail. The branch rule blocks unpushed commits on `master`/`main`. The same checks re-run for a PR's files on `pr.changed`.
+
+Loop guards: consecutive identical blocks are counted per concern (Definition of Done, pending plans, PR); on the third while `stop_hook_active`, the gate allows and records an escalation naming `escalateTo`.
+
+## Plans
+
+`plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.approved` later moves the tickets to `Ready`; tasks for the human owner go to a waiting state instead.
+
+## Reviewer
+
+`reviewer.js` spawns `claude -p` once per review: no tools, minimal context, JSON-schema output of `{pass, findings[]}` with severities `must-fix`, `should-fix`, `note`. It sets `BEP_REVIEWER=1` for the child. **It fails closed**: timeout, spawn failure, a non-zero exit, an error result or malformed output all return `{ok: false, reason}`, which handlers turn into a block, never a pass. Results are stored per plan or PR by content hash: an unchanged artefact after a pass skips the reviewer; after a fail it re-blocks with the stored findings.
+
+## Adapters
+
+An adapter is an ES module exporting `mapEvents(hookType, payload, opts)` that returns `[{event, data}]`. Load with `--adapter <module>`. It may keep its own state file under the project directory. An adapter that throws is logged and the run allows.
+
+## Log
+
+One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision`, `durationMs`, and optionally `tokens`, `costUsd`, `escalation`. Escalations are how every fail-open path and loop-guard give-up stay visible. A log write failure only warns. Hook state files (pending plans, review results, DoD cache) sit beside the log.
+
+## Operational notes
+
+- Fail-open for infrastructure, fail-closed for the reviewer: see README, Failure behavior.
+- Hook state is anchored to `CLAUDE_PROJECT_DIR`; delete the state directory to reset caches and loop guards.
+- `npm test` and `npm run lint` run in CI on every push and pull request. `test:jira` and `test:reviewer` need live credentials and are not part of CI.
+- Test fixtures for the AI-DLC adapter are in `test/fixtures/aidlc/`.
