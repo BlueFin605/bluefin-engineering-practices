@@ -49,18 +49,18 @@ function isProjectDir(dir) {
 
 /**
  * Nearest ancestor of `file` (inclusive of its own directory), bounded by `root`,
- * that holds a package.json or *.csproj. Falls back to `root` when none is found.
+ * that holds a package.json or *.csproj, or null when there is none.
  * @param {string} file Absolute path.
  * @param {string} root Absolute root.
- * @returns {string}
+ * @returns {string|null}
  */
 function resolveProjectDir(file, root) {
   let dir = dirname(file);
   for (;;) {
     if (isProjectDir(dir)) return dir;
-    if (dir === root) return root;
+    if (dir === root) return null;
     const parent = dirname(dir);
-    if (parent === dir) return root;
+    if (parent === dir) return null;
     dir = parent;
   }
 }
@@ -151,7 +151,10 @@ export async function runChecks(pieces, changedFiles, opts) {
   for (const piece of pieces) {
     if (!piece.check) continue;
     for (const rel of matchFiles(piece, relFiles)) {
-      const dir = resolveProjectDir(resolve(root, rel), root);
+      // A path-scoped check (e.g. `npm test` for *.js) is a project check: a file outside any
+      // project has nothing to run it in, so skip it. A repo-wide piece (no paths) runs at root.
+      const dir = resolveProjectDir(resolve(root, rel), root) ?? (piece.paths.length ? null : root);
+      if (dir === null) continue;
       const key = `${piece.check}\u0000${dir}`;
       if (!jobs.has(key)) jobs.set(key, { pieceId: piece.id, command: piece.check, dir });
     }

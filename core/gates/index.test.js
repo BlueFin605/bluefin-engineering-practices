@@ -76,6 +76,13 @@ describe('runChecks', () => {
     expect(r.results[0].dir).toBe(root);
   });
 
+  it('skips a path-scoped check for a file outside any project', async () => {
+    write('scripts/tool.js', '');
+    const r = await runChecks([piece({ check: 'node -e "process.exit(1)"', paths: ['**/*.js'] })], ['scripts/tool.js'], { root });
+    expect(r.results).toEqual([]);
+    expect(r.decision).toBe('allow');
+  });
+
   it('filters changed files by piece paths', async () => {
     write('a/package.json');
     write('b/package.json');
