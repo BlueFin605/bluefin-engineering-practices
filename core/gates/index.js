@@ -23,15 +23,20 @@ import { matchFiles } from '../loader/index.js';
  * @property {'allow'|'block'} decision
  * @property {string} reason
  * @property {CheckResult[]} results
+ * @property {Array<{pieceId: string, command: string, dir: string}>} skipped Checks not run (or cut short) because the deadline was reached.
  */
 
 /**
  * @typedef {object} RunOptions
  * @property {string} root Repo root that relative changed files are relative to.
- * @property {number} [timeoutMs] Per-check timeout; default 300000.
+ * @property {number} [timeoutMs] Per-check timeout; default 120000.
+ * @property {number} [deadline] Absolute `Date.now()` time by which all checks must finish. A check is not
+ *   started with less than 5s left, and its timeout is cut to the time left; a check cut short by the
+ *   deadline is reported in `skipped`, not as a failure.
  */
 
-const DEFAULT_TIMEOUT_MS = 300000;
+const DEFAULT_TIMEOUT_MS = 120000;
+const MIN_CHECK_MS = 5000;
 const TAIL_LINES = 60;
 
 /**
@@ -162,13 +167,23 @@ export async function runChecks(pieces, changedFiles, opts) {
 
   /** @type {CheckResult[]} */
   const results = [];
+  /** @type {GateResult['skipped']} */
+  const skipped = [];
   for (const job of jobs.values()) {
-    results.push(await runCommand(job.pieceId, job.command, job.dir, timeoutMs));
+    const left = opts.deadline === undefined ? Infinity : opts.deadline - Date.now();
+    if (left < MIN_CHECK_MS) {
+      skipped.push(job);
+      continue;
+    }
+    const capped = left < timeoutMs;
+    const r = await runCommand(job.pieceId, job.command, job.dir, capped ? left : timeoutMs);
+    if (r.timedOut && capped) skipped.push(job);
+    else results.push(r);
   }
 
   const failed = results.filter((r) => r.exitCode !== 0);
   if (failed.length === 0) {
-    return { decision: 'allow', reason: results.length ? 'All checks passed.' : 'No checks apply.', results };
+    return { decision: 'allow', reason: results.length ? 'All checks passed.' : 'No checks apply.', results, skipped };
   }
   const reason = failed
     .map((r) => {
@@ -176,5 +191,5 @@ export async function runChecks(pieces, changedFiles, opts) {
       return `Check failed (${r.pieceId}): \`${r.command}\` in ${r.dir} ${why}.\n${tail(r.output, TAIL_LINES)}`;
     })
     .join('\n\n');
-  return { decision: 'block', reason, results };
+  return { decision: 'block', reason, results, skipped };
 }

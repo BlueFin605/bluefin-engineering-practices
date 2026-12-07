@@ -167,13 +167,43 @@ describe('pr.changed handler', () => {
     expect(up.seen.calls).toBe(1);
   });
 
-  it('loop guard: allows with an escalation after 3 identical blocks while stop_hook_active', async () => {
+  it('loop guard: blocks 3 identical times per PR and diff, allows the 4th with a systemMessage', async () => {
     const rv = reviewer({ ok: false, reason: 'down' });
-    const data = { stopHookActive: true };
-    for (let i = 0; i < 2; i += 1) expect((await prChanged(mockGh(), rv, { data })).decision).toBe('block');
-    const r = await prChanged(mockGh(), rv, { data });
+    for (let i = 0; i < 3; i += 1) expect((await prChanged(mockGh(), rv)).decision).toBe('block');
+    const r = await prChanged(mockGh(), rv);
     expect(r.decision).toBe('allow');
-    expect(r.escalation).toContain('still blocking after 3 attempts');
+    expect(r.escalation).toContain('still blocked after 3 identical attempts');
+    expect(r.systemMessage).toContain('stop and ask the human owner');
+  });
+
+  it('loop guard: a new diff starts the count again', async () => {
+    const rv = reviewer({ ok: false, reason: 'down' });
+    for (let i = 0; i < 3; i += 1) await prChanged(mockGh(), rv);
+    expect((await prChanged(mockGh({ diff: DIFF + '+more\n' }), rv)).decision).toBe('block');
+  });
+
+  it('loop guard also covers failing pull request checks', async () => {
+    const pieces = [piece('repo-protection', { check: FAILING_CHECK })];
+    for (let i = 0; i < 3; i += 1) expect((await prChanged(mockGh(), reviewer(PASS), { pieces })).decision).toBe('block');
+    const r = await prChanged(mockGh(), reviewer(PASS), { pieces });
+    expect(r.decision).toBe('allow');
+    expect(r.systemMessage).toContain('PR #42 still blocked');
+  });
+
+  it('defers the review, without blocking or caching, when the hook deadline is near', async () => {
+    const rv = reviewer(PASS);
+    const r = await prChanged(mockGh(), rv, { deadline: Date.now() + 1000 });
+    expect(r.decision).toBe('allow');
+    expect(r.systemMessage).toContain('review deferred');
+    expect(rv.seen.calls).toBe(0);
+    expect((await prChanged(mockGh(), rv)).decision).toBe('allow');
+    expect(rv.seen.calls).toBe(1);
+  });
+
+  it('caps the reviewer timeout at the time left', async () => {
+    const rv = reviewer(PASS);
+    await prChanged(mockGh(), rv, { deadline: Date.now() + 60000 });
+    expect(rv.seen.opts.timeoutMs).toBeLessThanOrEqual(55000);
   });
 
   it('truncates a large diff to the limit and says so', async () => {
@@ -211,6 +241,19 @@ describe('pr.changed through runHook', () => {
     expect(out.output).toMatchObject({ decision: 'block' });
     expect(out.output.reason).toContain('key in a.js');
     expect(out.exitCode).toBe(0);
+  });
+
+  it('gives up on the 4th identical push with the core adapter\'s real event shape, showing a systemMessage', async () => {
+    const push = { cwd: root, tool_name: 'Bash', tool_input: { command: 'git push' }, tool_response: { stdout: '' } };
+    const gh = mockGh();
+    const exec = (file, args, opts) => (args[1] === 'view'
+      ? JSON.stringify({ number: 42, url: URL, state: 'OPEN' })
+      : gh.exec(file, args, opts));
+    const config = { exec, review: reviewer(FAIL).fn, log: join(state, 'events.jsonl') };
+    for (let i = 0; i < 3; i += 1) expect((await runHook('PostToolUse', push, config)).output).toMatchObject({ decision: 'block' });
+    const out = await runHook('PostToolUse', push, config);
+    expect(out.output.decision).toBeUndefined();
+    expect(out.output.systemMessage).toContain('PR #42 still blocked after 3 identical attempts');
   });
 
   it('returns no output for an ordinary Bash command', async () => {

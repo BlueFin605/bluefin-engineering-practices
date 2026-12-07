@@ -46,6 +46,23 @@ describe('runChecks', () => {
     expect(r.reason).toContain('boom');
   });
 
+  it('reports checks it had no time to start as skipped, not failed', async () => {
+    write('package.json');
+    const r = await runChecks([piece({ check: 'node -e "process.exit(1)"' })], ['a.js'], { root, deadline: Date.now() + 1000 });
+    expect(r.decision).toBe('allow');
+    expect(r.results).toEqual([]);
+    expect(r.skipped).toMatchObject([{ pieceId: 'p', command: 'node -e "process.exit(1)"' }]);
+  });
+
+  it('cuts a check short at the deadline and reports it as skipped', async () => {
+    write('package.json');
+    const started = Date.now();
+    const r = await runChecks([piece({ check: 'node -e "setTimeout(()=>{},60000)"' })], ['a.js'], { root, timeoutMs: 60000, deadline: Date.now() + 6000 });
+    expect(Date.now() - started).toBeLessThan(20000);
+    expect(r.decision).toBe('allow');
+    expect(r.skipped).toHaveLength(1);
+  }, 30000);
+
   it('kills and blocks on timeout', async () => {
     write('package.json');
     const r = await runChecks([piece({ check: 'node -e "setTimeout(()=>{},60000)"' })], ['a.js'], { root, timeoutMs: 400 });

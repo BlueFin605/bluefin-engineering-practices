@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultHandlers } from './handlers.js';
 import { runHook } from './run.js';
 
@@ -128,7 +128,8 @@ describe('plan review in task.closing', () => {
     for (let i = 0; i < 3; i += 1) expect((await stop(rv.fn, mockJira(), { data: { stopHookActive: true } })).decision).toBe('block');
     const r = await stop(rv.fn, mockJira(), { data: { stopHookActive: true } });
     expect(r.decision).toBe('allow');
-    expect(r.escalation).toContain('plan review still failing after 3 attempts');
+    expect(r.escalation).toContain('plan review still failing after 3 blocked attempts');
+    expect(r.systemMessage).toContain('plan review still failing');
     expect(rv.seen.calls).toBe(3);
   });
 
@@ -169,5 +170,42 @@ describe('plan review in task.closing', () => {
     await runHook('Stop', { cwd }, { log, review: reviewer(PASS).fn });
     const line = JSON.parse(readFileSync(log, 'utf8').trim().split('\n')[0]);
     expect(line).toMatchObject({ event: 'task.closing', decision: 'allow', tokens: 1800, costUsd: 0.01 });
+  });
+
+  it('defers sync and review when the hook deadline is near: allows, keeps the plan pending, says so', async () => {
+    const jira = mockJira();
+    const rv = reviewer(PASS);
+    const r = await stop(rv.fn, jira, { deadline: Date.now() + 1000 });
+    expect(r.decision).toBe('allow');
+    expect(r.systemMessage).toContain('deferred');
+    expect(rv.seen.calls).toBe(0);
+    expect(jira.calls).toEqual([]);
+    expect(pending()[abs(PLAN)]).toBe(0);
+  });
+
+  it('caps the reviewer timeout at the time left before the deadline', async () => {
+    const rv = reviewer(PASS);
+    await stop(rv.fn, mockJira(), { deadline: Date.now() + 50000 });
+    expect(rv.seen.opts.timeoutMs).toBeLessThanOrEqual(45000);
+  });
+
+  it('defers the rest of the Jira sync when the deadline passes mid-sync', async () => {
+    const rv = reviewer(PASS);
+    const jira = mockJira();
+    const realNow = Date.now;
+    let offset = 0;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+    // Each Jira call "takes" 6s, so the third item no longer fits before the deadline.
+    const slow = { ...jira, fetch: async (url, init) => { offset += 6000; return jira.fetch(url, init); } };
+    try {
+      const r = await stop(rv.fn, slow, { deadline: realNow() + 25000 });
+      expect(r.decision).toBe('allow');
+      expect(r.systemMessage).toContain('the rest of the Jira sync');
+      expect(jira.calls).toHaveLength(2);
+      expect(rv.seen.calls).toBe(0);
+      expect(pending()[abs(PLAN)]).toBe(0);
+    } finally {
+      now.mockRestore();
+    }
   });
 });

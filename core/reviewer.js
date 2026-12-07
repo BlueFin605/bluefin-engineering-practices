@@ -148,6 +148,9 @@ export function review(input, opts = {}) {
     child.stdout?.on('data', (/** @type {any} */ d) => { out += d; });
     child.stderr?.on('data', (/** @type {any} */ d) => { errOut += d; });
     child.on('error', (/** @type {Error} */ err) => unavailable(`cannot run claude: ${err.message}`));
+    // A child that exits early makes the prompt write fail (EPIPE) asynchronously; without a
+    // listener that error would crash the hook outside its try/catch.
+    child.stdin?.on?.('error', (/** @type {Error} */ err) => unavailable(`cannot write prompt: ${err.message}`));
     timer = setTimeout(() => {
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
       unavailable(`timed out after ${Math.round(timeoutMs / 1000)}s`);

@@ -201,6 +201,20 @@ describe('createJiraClient', () => {
     expect(e.message).toBe('Jira GET /rest/api/3/myself failed (403): nope');
     expect(e.message).not.toContain(SECRET);
   });
+
+  it('aborts a request that hangs, with a timeout error', async () => {
+    const hang = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+    const client = createJiraClient({ site: 'https://x.test', getAuth: () => 'Basic x', fetch: hang, timeoutMs: 50 });
+    const e = await client.request('GET', '/rest/api/3/myself').catch((x) => x);
+    expect(e.message).toBe('Jira GET /rest/api/3/myself timed out after 0s');
+  });
+
+  it('passes an abort signal on every request', async () => {
+    let signal;
+    const client = createJiraClient({ site: 'https://x.test', getAuth: () => 'Basic x', fetch: async (url, init) => ((signal = init.signal), new Response('{}')) });
+    await client.getStatus('BEP-1');
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
 });
 
 describe('resolveCredential', () => {

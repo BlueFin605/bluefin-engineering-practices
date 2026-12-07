@@ -107,7 +107,8 @@ describe('task.closing plan check', () => {
     for (let i = 0; i < 3; i += 1) expect((await stop(true)).decision).toBe('block');
     const r = await stop(true);
     expect(r.decision).toBe('allow');
-    expect(r.escalation).toBe(`plan.yaml still invalid after 3 attempts: ${PLAN_DIR}/plan.yaml`);
+    expect(r.escalation).toBe(`plan.yaml still invalid after 3 blocked attempts: ${PLAN_DIR}/plan.yaml — stop and ask the human owner`);
+    expect(r.systemMessage).toBe(r.escalation);
     expect(pendingState()[py()]).toBe(3);
   });
 

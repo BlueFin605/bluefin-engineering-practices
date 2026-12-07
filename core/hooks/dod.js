@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { runChecks } from '../gates/index.js';
 import { selectPieces } from '../loader/index.js';
+import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 
 /**
@@ -24,9 +25,11 @@ import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js'
  * @property {string} [reason]
  * @property {unknown[]} [checks]
  * @property {string} [escalation]
+ * @property {string} [systemMessage] Shown to the user when the gate gives up or could not finish.
  */
 
-/** Consecutive identical failures after which a stop_hook_active stop is allowed. */
+/** Identical consecutive blocks after which the next identical failure is allowed with an escalation
+ * (with stop_hook_active on Stop; for a pull request, per PR content). */
 export const MAX_DOD_ATTEMPTS = 3;
 const OUTPUT_LINES = 40;
 const DEFAULT_ESCALATE_TO = 'ask the human owner';
@@ -204,6 +207,9 @@ function branchViolations(/** @type {GitRunner} */ git, /** @type {RepoChanges[]
  * For a pull request pass `opts.repo` (a repo directory plus the PR's changed files, relative to
  * the repo root): the working tree is not consulted, the branch rule is skipped, and the cache
  * lives in its own `opts.stateFile`.
+ *
+ * Checks stop at `ctx.deadline`: checks skipped for lack of time are reported as an escalation and
+ * the run is allowed without recording a pass, so they run again next time.
  * @param {import('./handlers.js').HandlerContext & {git?: GitRunner, escalateTo?: string, checkTimeoutMs?: number}} ctx
  * @param {{event?: string, stateFile?: string, repo?: {dir: string, files: string[]}}} [opts]
  * @returns {Promise<DodOutcome>}
@@ -235,6 +241,8 @@ export async function runDod(ctx, opts = {}) {
     const reasons = [];
     /** @type {unknown[]} */
     const checks = [];
+    /** @type {string[]} */
+    const skipped = [];
 
     for (const v of opts.repo ? [] : branchViolations(git, repos)) {
       failures.push(`branch-rule:${v}`);
@@ -245,7 +253,8 @@ export async function runDod(ctx, opts = {}) {
       checks.push({ name: 'definition-of-done', skipped: 'unchanged since last passing run' });
     } else {
       const pieces = selectPieces(ctx.getPieces(), { event, changedFiles: present }).filter((p) => p.check);
-      const gate = await runChecks(pieces, present, { root: top, timeoutMs: ctx.checkTimeoutMs });
+      const gate = await runChecks(pieces, present, { root: top, timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline });
+      skipped.push(...gate.skipped.map((s) => `${s.pieceId} (\`${s.command}\` in ${slash(relative(top, s.dir)) || '.'})`));
       for (const r of gate.results) {
         const dir = slash(relative(top, r.dir)) || '.';
         checks.push({ name: r.pieceId, command: r.command, dir, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut });
@@ -256,23 +265,32 @@ export async function runDod(ctx, opts = {}) {
       }
     }
 
+    const incomplete = skipped.length > 0
+      ? `Definition of Done incomplete: the hook deadline was reached before these checks finished: ${skipped.join(', ')}. They run again next time; run them by hand if this repeats.`
+      : undefined;
     if (failures.length === 0) {
+      if (incomplete) {
+        if (state.blocks > 0 || state.signature) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 }, opts.stateFile);
+        return { decision: 'allow', checks, escalation: incomplete, systemMessage: incomplete };
+      }
       saveState(ctx, { lastPassHash: hash, signature: null, blocks: 0 }, opts.stateFile);
       return { decision: 'allow', checks };
     }
 
-    const signature = createHash('sha256').update([...failures].sort().join('\n')).digest('hex');
+    // A pull request has no stop_hook_active: identical means the same failures on the same content.
+    const signature = createHash('sha256').update([...failures].sort().join('\n') + (opts.repo ? `\n${hash}` : '')).digest('hex');
     const prior = state.signature === signature ? state.blocks : 0;
-    if (ctx.data.stopHookActive === true && prior + 1 >= MAX_DOD_ATTEMPTS) {
+    if ((opts.repo || ctx.data.stopHookActive === true) && prior >= MAX_DOD_ATTEMPTS) {
       saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 }, opts.stateFile);
-      const reason = `Definition of Done still failing after ${MAX_DOD_ATTEMPTS} attempts — stop and ${ctx.escalateTo ?? DEFAULT_ESCALATE_TO}`;
-      return { decision: 'allow', reason, checks, escalation: reason };
+      const reason = `Definition of Done still failing after ${MAX_DOD_ATTEMPTS} blocked attempts — stop and ${ctx.escalateTo ?? DEFAULT_ESCALATE_TO}`;
+      return { decision: 'allow', checks, escalation: reason, systemMessage: reason };
     }
     saveState(ctx, { lastPassHash: state.lastPassHash, signature, blocks: prior + 1 }, opts.stateFile);
     return {
       decision: 'block',
-      reason: `Definition of Done is not met:\n\n${reasons.join('\n\n')}\n\n${opts.repo ? 'Fix these and push again.' : 'Fix these and stop again.'}`,
+      reason: `Definition of Done is not met:\n\n${reasons.join('\n\n')}\n\n${opts.repo ? 'Fix these and push again.' : 'Fix these and stop again.'}${incomplete ? `\n\n${incomplete}` : ''}`,
       checks,
+      ...(incomplete && { escalation: incomplete }),
     };
   } catch (err) {
     return { decision: 'allow', escalation: `Definition of Done skipped: ${err instanceof Error ? err.message : err}` };

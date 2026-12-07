@@ -11,9 +11,23 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 
 Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `Stop` to `task.closing`; project adapters are added with `--adapter <module>`.
 
-The default `plan.drafted` handler injects the matching pieces (the work-breakdown practice) and records the expected `plan.yaml` (`data.planYamlPath`, else beside `data.planPath`) as pending in `pending-plans.json` in the log's directory (else `<project dir>/.bep`), keyed by absolute path.
+The default `plan.drafted` handler injects the matching pieces (the work-breakdown practice) and records the expected `plan.yaml` (`data.planYamlPath`, else beside `data.planPath`) as pending in `pending-plans.json` in the log's directory (else `<project dir>/.bep`), keyed by absolute path. `task.closing` then blocks while a pending `plan.yaml` is missing or fails `practices/work-breakdown/plan.schema.json`; after 3 consecutive blocks, the next `stop_hook_active` stop is allowed with an escalation, logged and shown to the user as a `systemMessage`.
 
-Hook state and relative event paths are anchored to the project directory: `CLAUDE_PROJECT_DIR` when set, else the payload `cwd`. A `cd` into a submodule therefore does not move state or narrow the Definition-of-Done scan. State files are written atomically (`core/state.js`). `task.closing` then blocks while a pending `plan.yaml` is missing or fails `practices/work-breakdown/plan.schema.json`; after 3 consecutive blocks, a `stop_hook_active` stop is allowed with an escalation logged.
+Hook state and relative event paths are anchored to the project directory: `CLAUDE_PROJECT_DIR` when set, else the payload `cwd`. A `cd` into a submodule therefore does not move state or narrow the Definition-of-Done scan. State files are written atomically (`core/state.js`).
+
+## Time limits
+
+Claude Code kills a hook at its `timeout`; a killed hook fails open, saves no state and repeats next turn. So each hook run has a total deadline inside that timeout, and every slow step is capped by it:
+
+| BEP_CONFIG key | Default | What |
+|---|---|---|
+| `deadlineMs` | 270000 | Total time for one hook run. Keep it below the hook `timeout` (300s in the Home settings). |
+| `checkTimeoutMs` | 120000 | Each Definition-of-Done or pull-request check. |
+| `reviewTimeoutMs` | 100000 | Each reviewer run. |
+
+Each Jira request times out after 15s. A check, Jira sync step or review that no longer fits before the deadline is skipped: the hook allows, keeps its state (the plan stays pending, the DoD pass is not recorded), and says so in an escalation and a `systemMessage`. It runs again on the next stop or push.
+
+Every loop-guard give-up and every deadline skip sets a top-level `systemMessage` in the hook output, so an allowed stop with an escalation is never silent.
 
 Data shapes from the AI-DLC adapter (`adapters/aidlc`): `plan.drafted {recordDir, planPath, planYamlPath, hash, changedFiles}`, `plan.approved {recordDir, approvedAt, planYamlPath}`.
 
@@ -30,4 +44,4 @@ The default `pr.changed` handler:
 3. Sends the PR diff (`gh pr diff`, truncated to `prDiffLimit` characters, default 200000, BEP_CONFIG key `prDiffLimit`) to the reviewer with `practices/definition-of-done/code-review-checklist.md` plus the text-only `pr.changed` pieces as checklist items.
 4. Posts one `gh pr comment` grouped by must-fix / should-fix / note (a comment failure is an escalation). A must-fix, or an unavailable reviewer, blocks. `PostToolUse` has no real "block": the `{decision: 'block', reason}` response is shown to the model as feedback.
 
-Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pass skips the reviewer; after a failure it re-blocks with the stored findings without calling the reviewer. Three identical blocks with `stop_hook_active` allow with an escalation. The plan reviewer re-blocks an unchanged failed plan the same way (`reviews.json`).
+Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pass skips the reviewer; after a failure it re-blocks with the stored findings without calling the reviewer. `PostToolUse` has no `stop_hook_active`, so the loop guard counts identical consecutive blocks per PR and diff hash: after 3, the next identical one is allowed with an escalation and a `systemMessage`. The plan reviewer re-blocks an unchanged failed plan the same way (`reviews.json`).

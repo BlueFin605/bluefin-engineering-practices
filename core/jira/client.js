@@ -14,10 +14,13 @@ function jiraMessage(body) {
   return 'no error detail returned';
 }
 
+/** Per-request timeout: a hung Jira call must not run a hook past its own timeout. */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
 /**
- * @param {{site: string, fetch?: typeof fetch, getAuth: () => string | Promise<string>}} opts
+ * @param {{site: string, fetch?: typeof fetch, getAuth: () => string | Promise<string>, timeoutMs?: number}} opts
  */
-export function createJiraClient({ site, fetch: f = globalThis.fetch, getAuth }) {
+export function createJiraClient({ site, fetch: f = globalThis.fetch, getAuth, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS }) {
   const base = site.replace(/\/+$/, '');
 
   /**
@@ -27,16 +30,30 @@ export function createJiraClient({ site, fetch: f = globalThis.fetch, getAuth })
    * @returns {Promise<any>}
    */
   async function request(method, path, body) {
-    const res = await f(`${base}${path}`, {
-      method,
-      headers: {
-        Authorization: await getAuth(),
-        Accept: 'application/json',
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const text = await res.text();
+    const headers = {
+      Authorization: await getAuth(),
+      Accept: 'application/json',
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    };
+    /** @type {Response} */
+    let res;
+    /** @type {string} */
+    let text;
+    try {
+      res = await f(`${base}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      text = await res.text();
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        throw new Error(`Jira ${method} ${path} timed out after ${Math.round(timeoutMs / 1000)}s`, { cause: err });
+      }
+      throw err;
+    }
     /** @type {unknown} */
     let data = null;
     if (text) {

@@ -87,6 +87,20 @@ describe('review', () => {
     expect(stub.calls.killed).toBe(true);
   });
 
+  it('is unavailable, not crashed, when writing the prompt fails asynchronously (EPIPE)', async () => {
+    const spawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = new EventEmitter();
+      child.stdin.end = () => setImmediate(() => child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })));
+      child.kill = () => {};
+      return child;
+    };
+    const r = await review(input, { spawn, bin: 'claude', timeoutMs: 5000 });
+    expect(r).toEqual({ ok: false, reason: 'cannot write prompt: write EPIPE' });
+  });
+
   it('is unavailable when claude cannot be started', async () => {
     const r = await run(stubSpawn({ error: new Error('spawn claude ENOENT') }));
     expect(r.ok).toBe(false);

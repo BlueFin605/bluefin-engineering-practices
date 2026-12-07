@@ -7,6 +7,7 @@ import { createJiraClient } from '../jira/client.js';
 import { getAuthHeader } from '../jira/credential.js';
 import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { renderContext, selectPieces } from '../loader/index.js';
+import { MIN_REVIEW_MS, remaining } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
 // practice-supplied check once more than one practice needs a Stop-time format check.
@@ -29,6 +30,8 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {number} [tokens]
  * @property {number} [costUsd]
  * @property {string} [escalation]
+ * @property {string} [systemMessage] Shown to the user even when the event is allowed (loop-guard give-ups,
+ *   work skipped at the deadline), so an escalation is never silent.
  */
 
 /**
@@ -41,7 +44,8 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {string} [stateDir] Directory for hook state files (the log's directory, else `<project dir>/.bep`).
  * @property {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>}} [jira] Jira site and credential name (fetch/getAuth are for tests).
  * @property {(input: {checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string}, opts: {timeoutMs: number}) => Promise<import('../reviewer.js').ReviewResult>} [review] Plan reviewer (injectable; defaults to `claude -p`).
- * @property {number} [reviewTimeoutMs] Reviewer timeout, default 100s (the Stop hook allows 120s).
+ * @property {number} [reviewTimeoutMs] Reviewer timeout, default 100s; always cut to the time left before `deadline`.
+ * @property {number} [deadline] Absolute `Date.now()` time by which this hook run must finish its work (see limits.js).
  * @property {string} [escalateTo] Who a Definition-of-Done escalation tells the agent to ask (default "ask the human owner").
  * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
  * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed (tests inject it; defaults to execFileSync).
@@ -51,7 +55,7 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {() => import('../loader/index.js').Piece[]} getPieces Pieces from the configured pack and profile (loaded lazily, once).
  */
 
-/** Consecutive Stop blocks per plan before a stop_hook_active stop is allowed with an escalation. */
+/** Consecutive Stop blocks per plan after which the next stop_hook_active stop is allowed with an escalation. */
 const MAX_PLAN_BLOCKS = 3;
 
 /** @param {HandlerContext} ctx @returns {string} */
@@ -145,13 +149,20 @@ async function reviewPlanFile(ctx, file) {
   const escalations = [];
   /** @type {unknown[]} */
   const checks = [];
+  /** @type {{escalations: string[], tokens: number, costUsd: number, checks: unknown[], block?: string, deferred?: boolean}} */
   const out = { escalations, tokens: 0, costUsd: 0, checks };
   const jira = ctx.jira?.site && ctx.jira.credential ? ctx.jira : undefined;
+  const defer = (/** @type {string} */ step) => {
+    escalations.push(`${step} of ${path} deferred: the hook deadline was reached; it runs on the next stop`);
+    return { ...out, deferred: true };
+  };
 
+  if (remaining(ctx) < MIN_REVIEW_MS) return defer('plan review');
   if (jira) {
     try {
-      const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth, humanOwner: ctx.humanOwner });
+      const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth, humanOwner: ctx.humanOwner, deadline: ctx.deadline });
       checks.push({ name: 'jira-sync', ok: sync.errors.length === 0, created: sync.created.length, updated: sync.updated.length });
+      if (sync.deferred) return defer('the rest of the Jira sync');
       if (sync.errors.length > 0) {
         return { ...out, block: `Jira sync of ${path} failed:\n${sync.errors.map((e) => '- ' + e).join('\n')}\n\nFix the cause and stop again.` };
       }
@@ -184,10 +195,12 @@ async function reviewPlanFile(ctx, file) {
     const specFile = resolve(projectRoot(ctx), plan.spec);
     if (existsSync(specFile)) spec = readFileSync(specFile, 'utf8');
   }
+  const left = remaining(ctx);
+  if (left < MIN_REVIEW_MS) return defer('plan review');
   const reviewer = ctx.review ?? claudeReview;
   const result = await reviewer(
     { checklist: readFileSync(CHECKLIST_FILE, 'utf8'), artifacts: [{ name: 'plan.yaml', text: planText }], spec },
-    { timeoutMs: ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS },
+    { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000) },
   );
   if (!result.ok) {
     reviews[file] = { hash, pass: false };
@@ -234,6 +247,8 @@ async function planClosing(ctx) {
   const escalations = [];
   /** @type {unknown[]} */
   const checks = [];
+  /** @type {string[]} */
+  const messages = [];
   let tokens = 0;
   let costUsd = 0;
   for (const key of paths) {
@@ -241,20 +256,26 @@ async function planClosing(ctx) {
     const r = validatePlanFile(key);
     const guarded = ctx.data.stopHookActive === true && pending[key] >= MAX_PLAN_BLOCKS;
     if (!r.ok && guarded) {
-      escalations.push('plan.yaml still invalid after ' + MAX_PLAN_BLOCKS + ' attempts: ' + path);
+      const why = `plan.yaml still invalid after ${MAX_PLAN_BLOCKS} blocked attempts: ${path} — stop and ${ctx.escalateTo ?? 'ask the human owner'}`;
+      escalations.push(why);
+      messages.push(why);
     } else if (!r.ok) {
       pending[key] += 1;
       const list = r.missing ? [path + ' does not exist'] : r.errors.map((e) => '- ' + e);
       reasons.push(path + ' is ' + (r.missing ? 'missing' : 'invalid') + ':\n' + list.join('\n') + '\n\nFix plan.yaml (see the work-breakdown practice) and stop again.');
     } else if (guarded) {
-      escalations.push('plan review still failing after ' + MAX_PLAN_BLOCKS + ' attempts: ' + path);
+      const why = `plan review still failing after ${MAX_PLAN_BLOCKS} blocked attempts: ${path} — stop and ${ctx.escalateTo ?? 'ask the human owner'}`;
+      escalations.push(why);
+      messages.push(why);
     } else {
       const rv = await reviewPlanFile(ctx, key);
       escalations.push(...rv.escalations);
       checks.push(...rv.checks);
       tokens += rv.tokens;
       costUsd += rv.costUsd;
-      if (rv.block) {
+      if (rv.deferred) {
+        messages.push(...rv.escalations.filter((e) => e.includes('deferred')));
+      } else if (rv.block) {
         pending[key] += 1;
         reasons.push(rv.block);
       } else {
@@ -270,6 +291,7 @@ async function planClosing(ctx) {
   if (tokens > 0) result.tokens = tokens;
   if (costUsd > 0) result.costUsd = costUsd;
   if (escalations.length > 0) result.escalation = escalations.join('; ');
+  if (messages.length > 0) result.systemMessage = messages.join('\n');
   return result;
 }
 
@@ -287,7 +309,8 @@ async function taskClosing(ctx) {
   /** @type {HandlerResult} */
   const result = { decision: blocks.length > 0 ? 'block' : 'allow' };
   if (blocks.length > 0) result.reason = blocks.map((r) => r.reason).join('\n\n');
-  else if (dod.reason) result.reason = dod.reason;
+  const messages = parts.map((r) => r.systemMessage).filter(Boolean);
+  if (messages.length > 0) result.systemMessage = messages.join('\n');
   const checks = parts.flatMap((r) => r.checks ?? []);
   if (checks.length > 0) result.checks = checks;
   if (plan.tokens) result.tokens = plan.tokens;

@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseDocument } from 'yaml';
-import { createJiraClient } from '../../core/jira/client.js';
+import { createJiraClient, DEFAULT_REQUEST_TIMEOUT_MS } from '../../core/jira/client.js';
 import { getAuthHeader } from '../../core/jira/credential.js';
 import { validatePlanFile } from './validate.js';
 
@@ -78,11 +78,14 @@ export function toAdf(text) {
  * Sync a plan.yaml to Jira: create items without a key, update items with one,
  * and write each new key back into the file as soon as it exists.
  * @param {string} planPath
- * @param {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>, humanOwner?: string}} opts `humanOwner` names the human owner in tickets (default "human owner").
- * @returns {Promise<{created: {path: string, key: string}[], updated: string[], errors: string[]}>}
+ * @param {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>, humanOwner?: string, deadline?: number}} opts
+ *   `humanOwner` names the human owner in tickets (default "human owner"). `deadline` (absolute `Date.now()` time):
+ *   no item is started with less than one request timeout left; the result is then `deferred`.
+ * @returns {Promise<{created: {path: string, key: string}[], updated: string[], errors: string[], deferred?: boolean}>}
  */
-export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, humanOwner = 'human owner' }) {
-  const result = { created: /** @type {{path: string, key: string}[]} */ ([]), updated: /** @type {string[]} */ ([]), errors: /** @type {string[]} */ ([]) };
+export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, humanOwner = 'human owner', deadline }) {
+  /** @type {{created: {path: string, key: string}[], updated: string[], errors: string[], deferred?: boolean}} */
+  const result = { created: [], updated: [], errors: [] };
   const v = validatePlanFile(planPath);
   if (!v.ok) {
     result.errors.push(...v.errors.map((e) => `plan invalid: ${e}`));
@@ -134,6 +137,10 @@ export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, 
   ];
 
   for (const item of ordered) {
+    if (deadline !== undefined && deadline - Date.now() < DEFAULT_REQUEST_TIMEOUT_MS + 1000) {
+      result.deferred = true;
+      break;
+    }
     const description = toAdf(item.text());
     try {
       if (item.ref.key) {

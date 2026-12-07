@@ -106,14 +106,17 @@ describe('Definition-of-Done gate', () => {
     expect(dod().blocks).toBe(1);
   });
 
-  it('escalates on the 3rd identical block when stop_hook_active', async () => {
+  it('blocks 3 identical times, then allows the 4th with the escalation as a systemMessage when stop_hook_active', async () => {
     write('a.js', 'x\n');
     expect((await stop([piece(FAIL)])).decision).toBe('block');
     expect((await stop([piece(FAIL)], { stopHookActive: true })).decision).toBe('block');
-    const third = await stop([piece(FAIL)], { stopHookActive: true });
-    expect(third.decision).toBe('allow');
-    expect(third.escalation).toBe('Definition of Done still failing after 3 attempts — stop and ask the human owner');
-    expect(third.reason).toBe(third.escalation);
+    expect((await stop([piece(FAIL)], { stopHookActive: true })).decision).toBe('block');
+    expect(dod().blocks).toBe(3);
+    const fourth = await stop([piece(FAIL)], { stopHookActive: true });
+    expect(fourth.decision).toBe('allow');
+    expect(fourth.escalation).toBe('Definition of Done still failing after 3 blocked attempts — stop and ask the human owner');
+    expect(fourth.systemMessage).toBe(fourth.escalation);
+    expect(fourth.reason).toBeUndefined();
     expect(dod().blocks).toBe(0);
   });
 
@@ -121,7 +124,31 @@ describe('Definition-of-Done gate', () => {
     write('a.js', 'x\n');
     for (let i = 0; i < 4; i += 1) expect((await stop([piece(FAIL)])).decision).toBe('block');
     const r = await stop([piece(FAIL)], { stopHookActive: true, escalateTo: 'ping the team lead' });
-    expect(r.escalation).toBe('Definition of Done still failing after 3 attempts — stop and ping the team lead');
+    expect(r.escalation).toBe('Definition of Done still failing after 3 blocked attempts — stop and ping the team lead');
+  });
+
+  it('stops at the deadline: skipped checks escalate, allow, and are not cached as a pass', async () => {
+    const counter = `${base}/count.txt`;
+    const check = `node -e "require('fs').appendFileSync('${counter}','x')"`;
+    write('a.js', 'x\n');
+    const late = await stop([piece(check)], { deadline: Date.now() + 1000 });
+    expect(late.decision).toBe('allow');
+    expect(late.systemMessage).toContain('hook deadline was reached');
+    expect(late.escalation).toContain('tests');
+    expect(existsSync(counter)).toBe(false);
+    const next = await stop([piece(check)]);
+    expect(next.decision).toBe('allow');
+    expect(readFileSync(counter, 'utf8')).toBe('x');
+  });
+
+  it('cuts a check short at the deadline instead of running it to its own timeout', async () => {
+    write('a.js', 'x\n');
+    const slow = 'node -e "setTimeout(() => {}, 60000)"';
+    const started = Date.now();
+    const r = await stop([piece(slow)], { deadline: Date.now() + 7000, checkTimeoutMs: 60000 });
+    expect(Date.now() - started).toBeLessThan(30000);
+    expect(r.decision).toBe('allow');
+    expect(r.systemMessage).toContain('hook deadline was reached');
   });
 
   it('keeps the plan loop guard separate from the DoD counter', async () => {
