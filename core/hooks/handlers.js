@@ -11,6 +11,7 @@ import { renderContext, selectPieces } from '../loader/index.js';
 // practice-supplied check once more than one practice needs a Stop-time format check.
 import { runDod } from './dod.js';
 import { planApproved } from './plan-approved.js';
+import { prChanged } from './pr-review.js';
 import { syncPlan, toAdf } from '../../practices/work-breakdown/jira-sync.js';
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
 
@@ -41,6 +42,9 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {number} [reviewTimeoutMs] Reviewer timeout, default 100s (the Stop hook allows 120s).
  * @property {string} [escalateTo] Who a Definition-of-Done escalation tells the agent to ask (default "ask the human owner").
  * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
+ * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed (tests inject it; defaults to execFileSync).
+ * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer (default 200000).
+ * @property {string} [humanOwner] How plan tickets name the human owner (default "human owner").
  * @property {number} [checkTimeoutMs] Per-check timeout for the Definition-of-Done gate.
  * @property {() => import('../loader/index.js').Piece[]} getPieces Pieces from the configured pack and profile (loaded lazily, once).
  */
@@ -99,7 +103,7 @@ const reviewsFile = (ctx) => join(ctx.stateDir ?? join(ctx.cwd, '.bep'), 'review
 /**
  * Last reviewed state per plan: path to {hash, pass}. A missing or corrupt file counts as empty.
  * @param {HandlerContext} ctx
- * @returns {Record<string, {hash: string, pass: boolean}>}
+ * @returns {Record<string, {hash: string, pass: boolean, findings?: import('../reviewer.js').Finding[]}>}
  */
 function loadReviews(ctx) {
   try {
@@ -110,7 +114,7 @@ function loadReviews(ctx) {
   }
 }
 
-/** @param {HandlerContext} ctx @param {Record<string, {hash: string, pass: boolean}>} reviews */
+/** @param {HandlerContext} ctx @param {Record<string, {hash: string, pass: boolean, findings?: import('../reviewer.js').Finding[]}>} reviews */
 function saveReviews(ctx, reviews) {
   const file = reviewsFile(ctx);
   mkdirSync(dirname(file), { recursive: true });
@@ -146,7 +150,7 @@ async function reviewPlanFile(ctx, path) {
 
   if (jira) {
     try {
-      const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth });
+      const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth, humanOwner: ctx.humanOwner });
       checks.push({ name: 'jira-sync', ok: sync.errors.length === 0, created: sync.created.length, updated: sync.updated.length });
       if (sync.errors.length > 0) {
         return { ...out, block: `Jira sync of ${path} failed:\n${sync.errors.map((e) => '- ' + e).join('\n')}\n\nFix the cause and stop again.` };
@@ -164,6 +168,13 @@ async function reviewPlanFile(ctx, path) {
   if (reviews[path]?.hash === hash && reviews[path].pass) {
     checks.push({ name: 'plan-review', skipped: 'unchanged since last passing review' });
     return out;
+  }
+  const stored = reviews[path];
+  if (stored?.hash === hash && stored.pass === false && Array.isArray(stored.findings)) {
+    // Unchanged since a failing review: re-block with the stored findings, no reviewer call.
+    const storedMustFix = stored.findings.filter((f) => f.severity === 'must-fix');
+    checks.push({ name: 'plan-review', ok: false, skipped: 'unchanged since last failing review' });
+    return { ...out, block: `Plan review found must-fix problems in ${path} (unchanged since the last review):\n${storedMustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix plan.yaml and stop again.\n\n${formatFindings(stored.findings, false)}` };
   }
 
   /** @type {any} */
@@ -188,7 +199,7 @@ async function reviewPlanFile(ctx, path) {
   out.costUsd = result.costUsd ?? 0;
   const mustFix = result.findings.filter((f) => f.severity === 'must-fix');
   const pass = mustFix.length === 0;
-  reviews[path] = { hash, pass };
+  reviews[path] = { hash, pass, findings: result.findings };
   saveReviews(ctx, reviews);
   checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length });
 
@@ -293,6 +304,7 @@ export const defaultHandlers = {
   'plan.drafted': planDrafted,
   'plan.approved': planApproved,
   'task.closing': taskClosing,
+  'pr.changed': prChanged,
 };
 
 /**

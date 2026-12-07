@@ -1,0 +1,11 @@
+# Code review checklist
+
+Apply each item to the pull request diff. Report only problems the diff shows. Severity: must-fix blocks the pull request; should-fix and note are advice.
+
+1. tests: New or changed behaviour has tests, and a bug fix has a regression test. A test that cannot fail (no assertion, assertion on a constant, mocks the code under test) is a must-fix. Missing tests for new behaviour are a must-fix unless the change is documentation, configuration or formatting only.
+2. secrets: The diff adds no secrets, keys, tokens, passwords or credentials, and no real-looking values in examples, fixtures or config. Any such value is a must-fix.
+3. error-handling: Failures at boundaries (network, file system, process, parsing, user input) are handled or surfaced, never silently swallowed. An empty catch or ignored error that hides a failure is a must-fix; a missing but non-critical case is a should-fix.
+4. naming: Names say what a thing is or does, are consistent with the surrounding code, and are not misleading. Poor names are a should-fix.
+5. dead-code: The diff leaves no commented-out code, unused functions, variables or imports, unreachable branches, or leftover debugging output. These are a should-fix.
+6. scope: The diff does one coherent thing; unrelated changes are a note.
+7. docs: Behaviour that users or maintainers rely on is reflected in the docs or comments where the project keeps them. A gap is a should-fix.

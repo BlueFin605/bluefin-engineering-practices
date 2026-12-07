@@ -8,7 +8,10 @@ import { delimiter, join } from 'node:path';
 
 export const DEFAULT_TIMEOUT_MS = 100_000;
 
-const SYSTEM_PROMPT = 'You are a strict reviewer of engineering work plans. Apply the checklist to the artifacts. Output only the structured result.';
+const SYSTEM_PROMPTS = {
+  plan: 'You are a strict reviewer of engineering work plans. Apply the checklist to the artifacts. Output only the structured result.',
+  'pull-request': 'You are a strict code reviewer of a pull request. Apply the checklist to the diff. Report only problems the diff shows. Output only the structured result.',
+};
 
 const SCHEMA = {
   type: 'object',
@@ -31,6 +34,7 @@ const SCHEMA = {
 };
 
 /**
+ * @typedef {{checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string, kind?: 'plan'|'pull-request'}} ReviewInput
  * @typedef {{severity: 'must-fix'|'should-fix'|'note', item: string, message: string}} Finding
  * @typedef {{ok: true, pass: boolean, findings: Finding[], usage?: object, tokens?: number, costUsd?: number, durationMs?: number}
  *   | {ok: false, reason: string}} ReviewResult
@@ -91,20 +95,22 @@ function checkVerdict(v) {
 
 /**
  * Build the stdin prompt: checklist, artifacts, spec.
- * @param {{checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string}} input
+ * @param {ReviewInput} input
  * @returns {string}
  */
-export function buildPrompt({ checklist, artifacts, spec }) {
+export function buildPrompt({ checklist, artifacts, spec, kind = 'plan' }) {
   const parts = ['# Review checklist', checklist.trim()];
   for (const a of artifacts) parts.push(`# Artifact: ${a.name}`, '```', a.text.trim(), '```');
   if (spec) parts.push('# Spec (the plan must implement this)', spec.trim());
-  parts.push('Review the artifacts against the checklist. Report each problem as a finding with severity must-fix, should-fix or note and the checklist item it concerns. Set pass to false if there is any must-fix finding.');
+  parts.push(kind === 'pull-request'
+    ? 'Review the diff against the checklist. Report each problem as a finding with severity must-fix, should-fix or note and the checklist item it concerns. Set pass to false if there is any must-fix finding.'
+    : 'Review the artifacts against the checklist. Report each problem as a finding with severity must-fix, should-fix or note and the checklist item it concerns. Set pass to false if there is any must-fix finding.');
   return parts.join('\n\n');
 }
 
 /**
  * Run one review. Never throws.
- * @param {{checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string}} input
+ * @param {ReviewInput} input
  * @param {{spawn?: typeof nodeSpawn, bin?: string, timeoutMs?: number, model?: string, env?: Record<string, string|undefined>, cwd?: string}} [opts]
  * @returns {Promise<ReviewResult>}
  */
@@ -115,7 +121,7 @@ export function review(input, opts = {}) {
     '-p', '--output-format', 'json', '--model', model, '--no-session-persistence', '--safe-mode',
     '--tools', '',
     '--json-schema', JSON.stringify(SCHEMA),
-    '--system-prompt', SYSTEM_PROMPT,
+    '--system-prompt', SYSTEM_PROMPTS[input.kind ?? 'plan'] ?? SYSTEM_PROMPTS.plan,
   ];
   const prompt = buildPrompt(input);
 

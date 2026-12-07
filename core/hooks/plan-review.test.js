@@ -98,16 +98,19 @@ describe('plan review in task.closing', () => {
     expect(pending()).toEqual({});
   });
 
-  it('reviews again after a failing review even if unchanged, and after an edit', async () => {
+  it('re-blocks an unchanged plan after a failing review with the stored findings, no reviewer call; reviews again after an edit', async () => {
     const jira = mockJira();
     const rv = reviewer(() => (rv.seen.calls === 1 ? FAIL : PASS));
     expect((await stop(rv.fn, jira)).decision).toBe('block');
+    const again = await stop(rv.fn, jira);
+    expect(again.decision).toBe('block');
+    expect(again.reason).toContain('AC is vague');
+    expect(again.reason).toContain('unchanged since the last review');
+    expect(rv.seen.calls).toBe(1);
+    expect(comments(jira)).toHaveLength(1);
+    writeFileSync(join(cwd, PLAN), readFileSync(join(cwd, PLAN), 'utf8').replace('Write schema', 'Write the schema').replace('after: Write schema', 'after: Write the schema'));
     expect((await stop(rv.fn, jira)).decision).toBe('allow');
     expect(rv.seen.calls).toBe(2);
-    writeFileSync(join(cwd, '.bep', 'pending-plans.json'), JSON.stringify({ pending: { [PLAN]: 0 } }));
-    writeFileSync(join(cwd, PLAN), readFileSync(join(cwd, PLAN), 'utf8').replace('Write schema', 'Write the schema').replace('after: Write schema', 'after: Write the schema'));
-    await stop(rv.fn, jira);
-    expect(rv.seen.calls).toBe(3);
   });
 
   it('fails closed when the reviewer is unavailable', async () => {

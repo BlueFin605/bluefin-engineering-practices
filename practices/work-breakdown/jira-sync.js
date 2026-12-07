@@ -78,10 +78,10 @@ export function toAdf(text) {
  * Sync a plan.yaml to Jira: create items without a key, update items with one,
  * and write each new key back into the file as soon as it exists.
  * @param {string} planPath
- * @param {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>}} opts
+ * @param {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>, humanOwner?: string}} opts `humanOwner` names the human owner in tickets (default "human owner").
  * @returns {Promise<{created: {path: string, key: string}[], updated: string[], errors: string[]}>}
  */
-export async function syncPlan(planPath, { site, credential, fetch: f, getAuth }) {
+export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, humanOwner = 'human owner' }) {
   const result = { created: /** @type {{path: string, key: string}[]} */ ([]), updated: /** @type {string[]} */ ([]), errors: /** @type {string[]} */ ([]) };
   const v = validatePlanFile(planPath);
   if (!v.ok) {
@@ -113,7 +113,7 @@ export async function syncPlan(planPath, { site, credential, fetch: f, getAuth }
 
   const taskDescription = (/** @type {any} */ t) => {
     let text = '';
-    if (t.owner === 'dean') text += `needs: Dean.${t.after ? ` After: ${keyOfAfter(t.after)}.` : ''}\n\n`;
+    if (t.owner === 'dean') text += `needs: ${humanOwner}.${t.after ? ` After: ${keyOfAfter(t.after)}.` : ''}\n\n`;
     text += t.description;
     if (t.files.length > 0) text += `\n\nFiles\n${t.files.map((/** @type {string} */ x) => `- \`${x}\``).join('\n')}`;
     text += `\n\nAcceptance\n${t.acceptance.map((/** @type {string} */ x) => `- ${x}`).join('\n')}`;

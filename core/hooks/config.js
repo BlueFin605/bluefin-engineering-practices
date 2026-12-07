@@ -9,6 +9,8 @@ import { resolve } from 'node:path';
  * @property {string[]} adapters Absolute adapter module paths.
  * @property {{site: string, credential: string}|undefined} jira Jira site and credential name, when configured.
  * @property {string|undefined} escalateTo Who a Definition-of-Done escalation tells the agent to ask (BEP_CONFIG `escalateTo`).
+ * @property {number|undefined} prDiffLimit Characters of PR diff sent to the reviewer (BEP_CONFIG `prDiffLimit`; default 200000).
+ * @property {string|undefined} humanOwner How plan tickets name the human owner (BEP_CONFIG `humanOwner`; default "human owner").
  */
 
 /** @param {string} v */
@@ -87,6 +89,8 @@ export function parseConfig(argv, env, cwd) {
   return {
     jira: resolveJira(cli, file, cwd),
     escalateTo: typeof file.escalateTo === 'string' && file.escalateTo ? file.escalateTo : undefined,
+    prDiffLimit: Number.isInteger(file.prDiffLimit) && file.prDiffLimit > 0 ? file.prDiffLimit : undefined,
+    humanOwner: typeof file.humanOwner === 'string' && file.humanOwner ? file.humanOwner : undefined,
     packs: abs(pick('pack')),
     profiles: abs(pick('profile')),
     log: abs(pick('log').slice(-1))[0],

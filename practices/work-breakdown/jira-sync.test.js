@@ -115,8 +115,15 @@ describe('syncPlan', () => {
   it('resolves after to the key of a title, or uses an existing key as is', async () => {
     await syncPlan(planPath, opts(mockFetch()));
     const posts = calls.filter((c) => c.method === 'POST').map((c) => JSON.stringify(c.body.fields.description));
-    expect(posts[3]).toContain('needs: Dean. After: BEP-3.');
-    expect(posts[4]).toContain('needs: Dean. After: BEP-99.');
+    expect(posts[3]).toContain('needs: human owner. After: BEP-3.');
+    expect(posts[4]).toContain('needs: human owner. After: BEP-99.');
+  });
+
+  it('names the human owner generically, or as configured via humanOwner', async () => {
+    await syncPlan(planPath, { ...opts(mockFetch()), humanOwner: 'Pat' });
+    const posts = calls.filter((c) => c.method === 'POST').map((c) => JSON.stringify(c.body.fields.description));
+    expect(posts[3]).toContain('needs: Pat. After: BEP-3.');
+    expect(posts.join('')).not.toContain('Dean');
   });
 
   it('is idempotent: a re-run only PUTs', async () => {

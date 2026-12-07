@@ -161,12 +161,12 @@ function summarise(/** @type {RepoChanges[]} */ repos) {
 }
 
 /** @param {import('./handlers.js').HandlerContext} ctx */
-const dodFile = (ctx) => join(ctx.stateDir ?? join(ctx.cwd, '.bep'), 'dod.json');
+const dodFile = (ctx, name = 'dod.json') => join(ctx.stateDir ?? join(ctx.cwd, '.bep'), name);
 
-/** @param {import('./handlers.js').HandlerContext} ctx @returns {{lastPassHash?: string, signature?: string|null, blocks: number}} */
-function loadState(ctx) {
+/** @param {import('./handlers.js').HandlerContext} ctx @param {string} [name] @returns {{lastPassHash?: string, signature?: string|null, blocks: number}} */
+function loadState(ctx, name) {
   try {
-    const raw = JSON.parse(readFileSync(dodFile(ctx), 'utf8'));
+    const raw = JSON.parse(readFileSync(dodFile(ctx, name), 'utf8'));
     return {
       lastPassHash: typeof raw.lastPassHash === 'string' ? raw.lastPassHash : undefined,
       signature: typeof raw.signature === 'string' ? raw.signature : null,
@@ -177,9 +177,9 @@ function loadState(ctx) {
   }
 }
 
-/** @param {import('./handlers.js').HandlerContext} ctx @param {object} state */
-function saveState(ctx, state) {
-  const file = dodFile(ctx);
+/** @param {import('./handlers.js').HandlerContext} ctx @param {object} state @param {string} [name] */
+function saveState(ctx, state, name) {
+  const file = dodFile(ctx, name);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(state, null, 2) + '\n');
 }
@@ -202,19 +202,33 @@ function branchViolations(/** @type {GitRunner} */ git, /** @type {RepoChanges[]
 
 /**
  * Run the Definition-of-Done gate.
+ *
+ * By default it detects the local changes under `ctx.cwd` and runs the `task.closing` checks.
+ * For a pull request pass `opts.repo` (a repo directory plus the PR's changed files, relative to
+ * the repo root): the working tree is not consulted, the branch rule is skipped, and the cache
+ * lives in its own `opts.stateFile`.
  * @param {import('./handlers.js').HandlerContext & {git?: GitRunner, escalateTo?: string, checkTimeoutMs?: number}} ctx
+ * @param {{event?: string, stateFile?: string, repo?: {dir: string, files: string[]}}} [opts]
  * @returns {Promise<DodOutcome>}
  */
-export async function runDod(ctx) {
+export async function runDod(ctx, opts = {}) {
   const git = ctx.git ?? defaultGit;
-  const state = loadState(ctx);
+  const event = opts.event ?? 'task.closing';
+  const state = loadState(ctx, opts.stateFile);
   try {
-    const repos = collectChanges(git, ctx.cwd);
+    /** @type {RepoChanges[]|null} */
+    let repos;
+    if (opts.repo) {
+      const root = resolve(git(['rev-parse', '--show-toplevel'], opts.repo.dir).trim());
+      repos = [{ prefix: '', root, files: opts.repo.files.map(slash), branch: undefined }];
+    } else {
+      repos = collectChanges(git, ctx.cwd);
+    }
     if (!repos) return { decision: 'allow' };
     const top = repos[0].root;
     const { files, present, hash } = summarise(repos);
     if (files.length === 0) {
-      if (state.blocks > 0 || state.signature) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 });
+      if (state.blocks > 0 || state.signature) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 }, opts.stateFile);
       return { decision: 'allow' };
     }
 
@@ -225,7 +239,7 @@ export async function runDod(ctx) {
     /** @type {unknown[]} */
     const checks = [];
 
-    for (const v of branchViolations(git, repos)) {
+    for (const v of opts.repo ? [] : branchViolations(git, repos)) {
       failures.push(`branch-rule:${v}`);
       reasons.push(`Branch rule: ${v}`);
     }
@@ -233,7 +247,7 @@ export async function runDod(ctx) {
     if (state.lastPassHash === hash) {
       checks.push({ name: 'definition-of-done', skipped: 'unchanged since last passing run' });
     } else {
-      const pieces = selectPieces(ctx.getPieces(), { event: 'task.closing', changedFiles: present }).filter((p) => p.check);
+      const pieces = selectPieces(ctx.getPieces(), { event, changedFiles: present }).filter((p) => p.check);
       const gate = await runChecks(pieces, present, { root: top, timeoutMs: ctx.checkTimeoutMs });
       for (const r of gate.results) {
         const dir = slash(relative(top, r.dir)) || '.';
@@ -246,21 +260,21 @@ export async function runDod(ctx) {
     }
 
     if (failures.length === 0) {
-      saveState(ctx, { lastPassHash: hash, signature: null, blocks: 0 });
+      saveState(ctx, { lastPassHash: hash, signature: null, blocks: 0 }, opts.stateFile);
       return { decision: 'allow', checks };
     }
 
     const signature = createHash('sha256').update([...failures].sort().join('\n')).digest('hex');
     const prior = state.signature === signature ? state.blocks : 0;
     if (ctx.data.stopHookActive === true && prior + 1 >= MAX_DOD_ATTEMPTS) {
-      saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 });
+      saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 }, opts.stateFile);
       const reason = `Definition of Done still failing after ${MAX_DOD_ATTEMPTS} attempts — stop and ${ctx.escalateTo ?? DEFAULT_ESCALATE_TO}`;
       return { decision: 'allow', reason, checks, escalation: reason };
     }
-    saveState(ctx, { lastPassHash: state.lastPassHash, signature, blocks: prior + 1 });
+    saveState(ctx, { lastPassHash: state.lastPassHash, signature, blocks: prior + 1 }, opts.stateFile);
     return {
       decision: 'block',
-      reason: `Definition of Done is not met:\n\n${reasons.join('\n\n')}\n\nFix these and stop again.`,
+      reason: `Definition of Done is not met:\n\n${reasons.join('\n\n')}\n\n${opts.repo ? 'Fix these and push again.' : 'Fix these and stop again.'}`,
       checks,
     };
   } catch (err) {
