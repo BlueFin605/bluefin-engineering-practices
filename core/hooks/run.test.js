@@ -29,7 +29,7 @@ describe('buildResponse', () => {
   });
 
   it('an allow with a systemMessage is not silent, for Stop and PostToolUse', () => {
-    expect(buildResponse('Stop', { decision: 'allow', systemMessage: 'gave up: ask Dean' })).toEqual({ systemMessage: 'gave up: ask Dean' });
+    expect(buildResponse('Stop', { decision: 'allow', systemMessage: 'gave up: ask the owner' })).toEqual({ systemMessage: 'gave up: ask the owner' });
     expect(buildResponse('PostToolUse', { decision: 'allow', systemMessage: 'm' })).toEqual({ systemMessage: 'm' });
     expect(buildResponse('PostToolUse', { decision: 'allow', additionalContext: 'x', systemMessage: 'm' })).toEqual({
       hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'x' },

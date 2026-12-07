@@ -76,15 +76,23 @@ describe('runChecks', () => {
     write('apps/web/package.json');
     write('apps/web/src/deep/a.js', '');
     write('other/b.js', '');
-    const r = await runChecks([piece({ check: 'node -e "0"' })], [join(root, 'apps/web/src/deep/a.js'), 'other/b.js'], { root });
+    const r = await runChecks([piece({ check: 'node -e "0"', paths: ['**/*'] })], [join(root, 'apps/web/src/deep/a.js'), 'other/b.js'], { root });
     expect(r.results.map((x) => x.dir).sort()).toEqual([root, join(root, 'apps/web')].sort());
   });
 
   it('resolves a directory containing a csproj', async () => {
     write('svc/Svc.csproj', '<Project/>');
     write('svc/Code/x.cs', '');
-    const r = await runChecks([piece({ check: 'node -e "0"' })], ['svc/Code/x.cs'], { root });
+    const r = await runChecks([piece({ check: 'node -e "0"', paths: ['**/*.cs'] })], ['svc/Code/x.cs'], { root });
     expect(r.results[0].dir).toBe(join(root, 'svc'));
+  });
+
+  it('runs a repo-wide piece (no paths) once at root, whatever packages the files are in', async () => {
+    write('package.json');
+    write('apps/web/package.json');
+    write('apps/api/package.json');
+    const r = await runChecks([piece({ check: 'node -e "0"' })], ['apps/web/a.js', 'apps/api/b.js', 'c.md'], { root });
+    expect(r.results.map((x) => x.dir)).toEqual([root]);
   });
 
   it('stays within root when no project file exists', async () => {

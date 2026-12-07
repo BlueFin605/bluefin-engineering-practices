@@ -308,6 +308,11 @@ describe('resolveCredential', () => {
     expect(() => resolveCredential('bep/jira', { env: {}, platform: 'win32', spawn: none })).toThrow(/cmdkey/);
   });
 
+  it('reports the spawn error when PowerShell fails with empty stderr', () => {
+    const spawn = vi.fn(() => ({ status: null, stdout: '', stderr: '', error: new Error('spawnSync powershell.exe ETIMEDOUT') }));
+    expect(() => resolveCredential('bep/jira', { env: {}, platform: 'win32', spawn })).toThrow('Credential Manager lookup failed: spawnSync powershell.exe ETIMEDOUT');
+  });
+
   it('keeps the secret out of helper failure messages', () => {
     const spawn = vi.fn(() => ({ status: 1, stdout: SECRET, stderr: 'boom\nmore' }));
     expect(() => resolveCredential('bep/jira', { env: {}, platform: 'win32', spawn })).toThrow('boom');

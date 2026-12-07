@@ -73,7 +73,8 @@ describe('plan review in task.closing', () => {
     expect(comments(jira)[0].path).toContain('/issue/BEP-100/comment');
     expect(JSON.stringify(comments(jira)[0].body)).toContain('Plan review: PASS');
     expect(rv.seen.input.artifacts[0].text).toContain('BEP-100');
-    expect(rv.seen.input.checklist).toContain('Dean tasks are separated');
+    expect(rv.seen.input.checklist).toContain('Human-owner tasks are separated');
+    expect(rv.seen.input.checklist).not.toMatch(/\bDean\b/);
     expect(rv.seen.opts.timeoutMs).toBe(100000);
   });
 

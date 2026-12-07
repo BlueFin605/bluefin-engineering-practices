@@ -140,7 +140,8 @@ function runCommand(pieceId, command, dir, timeoutMs) {
 
 /**
  * Run each piece's `check` command in the project directory above each matching
- * changed file, sequentially, de-duplicated per (command, dir).
+ * changed file (a piece with no `paths` runs once at `root`), sequentially, de-duplicated
+ * per (command, dir).
  * @param {Piece[]} pieces
  * @param {string[]} changedFiles Relative to `opts.root`, or absolute.
  * @param {RunOptions} opts
@@ -156,9 +157,10 @@ export async function runChecks(pieces, changedFiles, opts) {
   for (const piece of pieces) {
     if (!piece.check) continue;
     for (const rel of matchFiles(piece, relFiles)) {
-      // A path-scoped check (e.g. `npm test` for *.js) is a project check: a file outside any
-      // project has nothing to run it in, so skip it. A repo-wide piece (no paths) runs at root.
-      const dir = resolveProjectDir(resolve(root, rel), root) ?? (piece.paths.length ? null : root);
+      // A path-scoped check (e.g. `npm test` for *.js) is a project check: it runs in the project
+      // above each matching file, and a file outside any project has nothing to run it in, so it
+      // is skipped. A repo-wide piece (no paths) runs once, at root.
+      const dir = piece.paths.length ? resolveProjectDir(resolve(root, rel), root) : root;
       if (dir === null) continue;
       const key = `${piece.check}\u0000${dir}`;
       if (!jobs.has(key)) jobs.set(key, { pieceId: piece.id, command: piece.check, dir });

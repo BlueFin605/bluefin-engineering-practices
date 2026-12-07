@@ -41,7 +41,7 @@ export function readWindowsCredential(target, spawn = spawnSync) {
     timeout: 20_000,
   });
   if (r.error || r.status !== 0) {
-    throw new Error(`Credential Manager lookup failed: ${String(r.stderr ?? r.error?.message ?? '').split('\n')[0]}`.trim());
+    throw new Error(`Credential Manager lookup failed: ${String(r.stderr || r.error?.message || '').split('\n')[0]}`.trim());
   }
   return JSON.parse(String(r.stdout).trim());
 }

@@ -10,7 +10,7 @@ Structure: Epic, then Story, then Task.
 - A story is one phase or deliverable. Every task belongs to a story.
 - Each task must be workable from its description and listed files alone: do not rely on the plan or the conversation for context.
 - Acceptance items are testable statements ("`npm test` passes", "GET /x returns 404 for an unknown id"), at least one per task.
-- Anything only the human can do (push or merge, deploys, credentials or accounts, decisions, manual checks) is its own task with `owner: dean` and `after: <title of the task it waits on>`. Never bury it as a step inside a `claude` task. `owner: dean` means the human owner.
+- Anything only the human can do (push or merge, deploys, credentials or accounts, decisions, manual checks) is its own task with `owner: dean`, plus `after: <title of the task it waits on>` when it waits on something. Never bury it as a step inside a `claude` task. `owner: dean` means the human owner.
 - Usually the last story is a release story holding those human tasks.
 - A change to docs (README, SYSDOC) or to an HTTP API gets its own task.
 - Leave every `key` field alone; sync fills them.
