@@ -111,16 +111,21 @@ function planDrafted(ctx) {
 const reviewsFile = (ctx) => join(stateDirOf(ctx), 'reviews.json');
 
 /**
- * Last reviewed state per plan: absolute path to {hash, pass}. A missing or corrupt file counts as empty.
+ * @typedef {{hash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], syncedHash?: string}} PlanReviewState
+ *   `syncedHash` is the plan.yaml hash after its last complete Jira sync.
+ */
+
+/**
+ * Last reviewed and synced state per plan, by absolute path. A missing or corrupt file counts as empty.
  * @param {HandlerContext} ctx
- * @returns {Record<string, {hash: string, pass: boolean, findings?: import('../reviewer.js').Finding[]}>}
+ * @returns {Record<string, PlanReviewState>}
  */
 function loadReviews(ctx) {
   const raw = readJson(reviewsFile(ctx), {});
   return raw?.reviews && typeof raw.reviews === 'object' && !Array.isArray(raw.reviews) ? raw.reviews : {};
 }
 
-/** @param {HandlerContext} ctx @param {Record<string, {hash: string, pass: boolean, findings?: import('../reviewer.js').Finding[]}>} reviews */
+/** @param {HandlerContext} ctx @param {Record<string, PlanReviewState>} reviews */
 function saveReviews(ctx, reviews) {
   writeJsonAtomic(reviewsFile(ctx), { reviews });
 }
@@ -137,8 +142,11 @@ function formatFindings(findings, pass) {
   return lines.join('\n');
 }
 
+const sha256 = (/** @type {string|Buffer} */ x) => createHash('sha256').update(x).digest('hex');
+
 /**
- * Sync, then review one structurally valid plan.yaml and post the verdict on its Epic.
+ * Sync (only when plan.yaml changed since its last sync), then review one structurally valid
+ * plan.yaml and post the verdict on its Epic.
  * @param {HandlerContext} ctx
  * @param {string} file Absolute plan.yaml path.
  * @returns {Promise<{block?: string, escalations: string[], tokens: number, costUsd: number, checks: unknown[]}>}
@@ -158,14 +166,24 @@ async function reviewPlanFile(ctx, file) {
   };
 
   if (remaining(ctx) < MIN_REVIEW_MS) return defer('plan review');
-  if (jira) {
+  const reviews = loadReviews(ctx);
+  if (jira && reviews[file]?.syncedHash === sha256(readFileSync(file))) {
+    // Unchanged since the last sync: no repeated PUTs (and no overwriting edits made in Jira).
+    checks.push({ name: 'jira-sync', skipped: 'unchanged since last sync' });
+  } else if (jira) {
     try {
       const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth, humanOwner: ctx.humanOwner, deadline: ctx.deadline });
-      checks.push({ name: 'jira-sync', ok: sync.errors.length === 0, created: sync.created.length, updated: sync.updated.length });
+      checks.push({ name: 'jira-sync', ok: sync.errors.length === 0, created: sync.created.length, updated: sync.updated.length, orphans: sync.orphans.length });
+      escalations.push(...sync.warnings.map((w) => `Jira sync of ${path}: ${w}`));
+      if (sync.orphans.length > 0) {
+        escalations.push(`Jira issues under the epic of ${path} that are no longer in the plan (not deleted): ${sync.orphans.join(', ')}`);
+      }
       if (sync.deferred) return defer('the rest of the Jira sync');
       if (sync.errors.length > 0) {
         return { ...out, block: `Jira sync of ${path} failed:\n${sync.errors.map((e) => '- ' + e).join('\n')}\n\nFix the cause and stop again.` };
       }
+      reviews[file] = { ...reviews[file], syncedHash: sha256(readFileSync(file)) };
+      saveReviews(ctx, reviews);
     } catch (err) {
       return { ...out, block: `Jira sync of ${path} failed: ${err instanceof Error ? err.message : err}\n\nStop again to retry.` };
     }
@@ -174,8 +192,8 @@ async function reviewPlanFile(ctx, file) {
   }
 
   const planText = readFileSync(file, 'utf8');
-  const hash = createHash('sha256').update(planText).digest('hex');
-  const reviews = loadReviews(ctx);
+  const hash = sha256(planText);
+  const synced = reviews[file]?.syncedHash ? { syncedHash: reviews[file].syncedHash } : {};
   if (reviews[file]?.hash === hash && reviews[file].pass) {
     checks.push({ name: 'plan-review', skipped: 'unchanged since last passing review' });
     return out;
@@ -203,7 +221,7 @@ async function reviewPlanFile(ctx, file) {
     { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000) },
   );
   if (!result.ok) {
-    reviews[file] = { hash, pass: false };
+    reviews[file] = { ...synced, hash, pass: false };
     saveReviews(ctx, reviews);
     checks.push({ name: 'plan-review', ok: false, error: result.reason });
     return { ...out, block: `reviewer unavailable: ${result.reason}\n\nStop again to retry the plan review.` };
@@ -212,7 +230,7 @@ async function reviewPlanFile(ctx, file) {
   out.costUsd = result.costUsd ?? 0;
   const mustFix = result.findings.filter((f) => f.severity === 'must-fix');
   const pass = mustFix.length === 0;
-  reviews[file] = { hash, pass, findings: result.findings };
+  reviews[file] = { ...synced, hash, pass, findings: result.findings };
   saveReviews(ctx, reviews);
   checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length });
 

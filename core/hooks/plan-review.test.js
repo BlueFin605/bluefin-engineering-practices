@@ -114,6 +114,32 @@ describe('plan review in task.closing', () => {
     expect(rv.seen.calls).toBe(2);
   });
 
+  it('does not re-sync an unchanged plan while its review keeps failing; re-syncs after an edit', async () => {
+    const jira = mockJira();
+    const rv = reviewer(FAIL);
+    await stop(rv.fn, jira);
+    const writes = () => jira.calls.filter((c) => (c.method === 'PUT' || c.method === 'POST') && !/\/comment$/.test(c.path)).length;
+    const afterFirst = writes();
+    expect(afterFirst).toBeGreaterThan(0);
+    const again = await stop(rv.fn, jira);
+    expect(again.decision).toBe('block');
+    expect(writes()).toBe(afterFirst);
+    expect(again.checks).toEqual(expect.arrayContaining([{ name: 'jira-sync', skipped: 'unchanged since last sync' }]));
+    writeFileSync(join(cwd, PLAN), readFileSync(join(cwd, PLAN), 'utf8').replace('Write schema', 'Write the schema').replace('after: Write schema', 'after: Write the schema'));
+    await stop(rv.fn, jira);
+    expect(writes()).toBeGreaterThan(afterFirst);
+  });
+
+  it('escalates Jira issues under the epic that the plan no longer has', async () => {
+    const jira = mockJira();
+    const fetch = async (url, init) => (url.includes('/search/jql')
+      ? { ok: true, status: 200, text: async () => JSON.stringify({ issues: [{ key: 'BEP-999' }] }) }
+      : jira.fetch(url, init));
+    const r = await stop(reviewer(PASS).fn, { ...jira, fetch });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('no longer in the plan (not deleted): BEP-999');
+  });
+
   it('fails closed when the reviewer is unavailable', async () => {
     const jira = mockJira();
     const r = await stop(reviewer({ ok: false, reason: 'timed out after 100s' }).fn, jira);

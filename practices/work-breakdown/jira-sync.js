@@ -75,17 +75,29 @@ export function toAdf(text) {
 }
 
 /**
- * Sync a plan.yaml to Jira: create items without a key, update items with one,
- * and write each new key back into the file as soon as it exists.
- * @param {string} planPath
- * @param {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>, humanOwner?: string, deadline?: number}} opts
- *   `humanOwner` names the human owner in tickets (default "human owner"). `deadline` (absolute `Date.now()` time):
- *   no item is started with less than one request timeout left; the result is then `deferred`.
- * @returns {Promise<{created: {path: string, key: string}[], updated: string[], errors: string[], deferred?: boolean}>}
+ * @typedef {object} SyncResult
+ * @property {{path: string, key: string}[]} created
+ * @property {string[]} updated
+ * @property {string[]} errors A non-empty list means the sync stopped there.
+ * @property {string[]} orphans Issues under the epic (stories, and subtasks of plan stories) that are no longer in the plan. Reported only, never deleted.
+ * @property {string[]} warnings Problems that did not stop the sync.
+ * @property {boolean} [deferred] Stopped early because the deadline was near; the rest syncs next time.
  */
-export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, humanOwner = 'human owner', deadline }) {
-  /** @type {{created: {path: string, key: string}[], updated: string[], errors: string[], deferred?: boolean}} */
-  const result = { created: [], updated: [], errors: [] };
+
+/**
+ * Sync a plan.yaml to Jira: create items without a key, update items with one (summary,
+ * description, labels, parent), write each new key back into the file as soon as it exists, and
+ * report issues under the epic that the plan no longer has.
+ * @param {string} planPath
+ * @param {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>, humanOwner?: string, deadline?: number, writeFile?: typeof writeFileSync}} opts
+ *   `humanOwner` names the human owner in tickets (default "human owner"). `deadline` (absolute `Date.now()` time):
+ *   no item is started with less than one request timeout left; the result is then `deferred`. `writeFile` is for tests.
+ * @returns {Promise<SyncResult>}
+ */
+export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, humanOwner = 'human owner', deadline, writeFile = writeFileSync }) {
+  /** @type {SyncResult} */
+  const result = { created: [], updated: [], errors: [], orphans: [], warnings: [] };
+  const timeLeft = () => deadline === undefined || deadline - Date.now() >= DEFAULT_REQUEST_TIMEOUT_MS + 1000;
   const v = validatePlanFile(planPath);
   if (!v.ok) {
     result.errors.push(...v.errors.map((e) => `plan invalid: ${e}`));
@@ -123,28 +135,54 @@ export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, 
     return text;
   };
 
+  // `removeLabels` keeps an owner change in step: a task that is no longer dean's loses `dean`.
   const ordered = [
-    { ref: epic, path: epic.path, yamlPath: epic.yamlPath, summary: plan.epic.title, text: () => `${plan.epic.description}\n\nSpec: ${plan.spec}`, type: 'Epic', extra: () => ({}), labels: () => labels },
+    { ref: epic, path: epic.path, yamlPath: epic.yamlPath, summary: plan.epic.title, text: () => `${plan.epic.description}\n\nSpec: ${plan.spec}`, type: 'Epic', extra: () => ({}), labels: () => labels, removeLabels: () => [] },
     ...stories.map((x) => ({
-      ref: x, path: x.path, yamlPath: x.yamlPath, summary: x.s.title, text: () => x.s.scope, type: 'Story', labels: () => labels,
+      ref: x, path: x.path, yamlPath: x.yamlPath, summary: x.s.title, text: () => x.s.scope, type: 'Story', labels: () => labels, removeLabels: () => [],
       extra: () => ({ parent: { key: epic.key } }),
     })),
     ...[...tasks.filter((x) => x.t.owner !== 'dean'), ...tasks.filter((x) => x.t.owner === 'dean')].map((x) => ({
       ref: x, path: x.path, yamlPath: x.yamlPath, summary: x.t.title, text: () => taskDescription(x.t), type: 'Subtask',
       labels: () => (x.t.owner === 'dean' ? [...labels, 'dean'] : labels),
+      removeLabels: () => (x.t.owner === 'dean' ? [] : ['dean']),
       extra: () => ({ parent: { key: x.story.key } }),
     })),
   ];
 
+  /** Write plan.yaml, retrying once. @returns {string|undefined} the error message when both attempts fail */
+  const writeBack = () => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        writeFile(planPath, doc.toString());
+        return undefined;
+      } catch (err) {
+        if (attempt >= 2) return err instanceof Error ? err.message : String(err);
+      }
+    }
+  };
+
   for (const item of ordered) {
-    if (deadline !== undefined && deadline - Date.now() < DEFAULT_REQUEST_TIMEOUT_MS + 1000) {
+    if (!timeLeft()) {
       result.deferred = true;
       break;
     }
     const description = toAdf(item.text());
     try {
       if (item.ref.key) {
-        await client.updateIssue(item.ref.key, { summary: item.summary, description });
+        // Labels go through `update` add/remove, so labels people added in Jira are kept.
+        const update = { labels: [...item.labels().map((l) => ({ add: l })), ...item.removeLabels().map((l) => ({ remove: l }))] };
+        const fields = { summary: item.summary, description, ...item.extra() };
+        try {
+          await client.updateIssue(item.ref.key, fields, update);
+        } catch (err) {
+          if (!('parent' in fields) || !/parent/i.test(err instanceof Error ? err.message : String(err))) throw err;
+          // Some workflows refuse a parent edit (e.g. moving a subtask): keep the rest, report it.
+          const rest = { ...fields };
+          delete rest.parent;
+          await client.updateIssue(item.ref.key, rest, update);
+          result.warnings.push(`${item.ref.key}: parent not updated (${err instanceof Error ? err.message : String(err)})`);
+        }
         result.updated.push(item.ref.key);
       } else {
         const created = await client.createIssue({
@@ -157,15 +195,42 @@ export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, 
         });
         item.ref.key = created.key;
         doc.setIn(item.yamlPath.concat('key'), created.key);
-        writeFileSync(planPath, doc.toString());
         result.created.push({ path: item.path, key: created.key });
+        const failed = writeBack();
+        if (failed) {
+          result.errors.push(`created ${created.key} for ${item.path} (${item.summary}) but could not write the key back to ${planPath}: ${failed}. Add "key: ${created.key}" to that item by hand before syncing again, or it will be created twice.`);
+          break;
+        }
       }
     } catch (err) {
       result.errors.push(`${item.path} (${item.summary}): ${err instanceof Error ? err.message : String(err)}`);
       break;
     }
   }
+
+  if (result.errors.length === 0 && !result.deferred && epic.key && timeLeft()) {
+    try {
+      result.orphans = await findOrphans(client, epic.key, stories.map((s) => s.key).filter(Boolean), new Set([epic.key, ...stories.map((s) => s.key), ...tasks.map((t) => t.key)].filter(Boolean)));
+    } catch (err) {
+      result.warnings.push(`could not check for issues no longer in the plan: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   return result;
+}
+
+/**
+ * Keys of issues under the epic (its children, and the subtasks of the plan's stories) that are not in the plan.
+ * @param {ReturnType<typeof createJiraClient>} client
+ * @param {string} epicKey
+ * @param {string[]} storyKeys
+ * @param {Set<string>} planKeys
+ * @returns {Promise<string[]>}
+ */
+async function findOrphans(client, epicKey, storyKeys, planKeys) {
+  const jql = storyKeys.length > 0 ? `parent = ${epicKey} OR parent in (${storyKeys.join(', ')})` : `parent = ${epicKey}`;
+  const data = await client.search(jql, ['summary']);
+  const issues = Array.isArray(data?.issues) ? data.issues : [];
+  return issues.map((/** @type {any} */ i) => i?.key).filter((/** @type {unknown} */ k) => typeof k === 'string' && !planKeys.has(k)).sort();
 }
 
 /** @param {string[]} argv */

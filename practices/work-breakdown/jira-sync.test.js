@@ -126,16 +126,81 @@ describe('syncPlan', () => {
     expect(posts.join('')).not.toContain('Dean');
   });
 
-  it('is idempotent: a re-run only PUTs', async () => {
+  it('is idempotent: a re-run only PUTs (plus the orphan search)', async () => {
     await syncPlan(planPath, opts(mockFetch()));
     calls.length = 0;
     const r = await syncPlan(planPath, opts(mockFetch()));
     expect(r.created).toEqual([]);
     expect(r.errors).toEqual([]);
     expect(r.updated).toHaveLength(5);
-    expect(calls.every((c) => c.method === 'PUT')).toBe(true);
+    expect(calls.filter((c) => c.method !== 'PUT').map((c) => c.method)).toEqual(['GET']);
     expect(calls[0].url).toBe('https://example.atlassian.net/rest/api/3/issue/BEP-1');
     expect(Object.keys(calls[0].body.fields).sort()).toEqual(['description', 'summary']);
+  });
+
+  it('updates labels (add/remove, keeping labels added in Jira) and parent, not just summary and description', async () => {
+    await syncPlan(planPath, opts(mockFetch()));
+    calls.length = 0;
+    await syncPlan(planPath, opts(mockFetch()));
+    const puts = Object.fromEntries(calls.filter((c) => c.method === 'PUT').map((c) => [c.url.split('/').pop(), c.body]));
+    expect(puts['BEP-1'].update).toEqual({ labels: [{ add: 'init-sync-test' }] });
+    expect(puts['BEP-2'].fields.parent).toEqual({ key: 'BEP-1' });
+    expect(puts['BEP-3'].fields.parent).toEqual({ key: 'BEP-2' });
+    expect(puts['BEP-3'].update.labels).toEqual([{ add: 'init-sync-test' }, { remove: 'dean' }]);
+    expect(puts['BEP-4'].update.labels).toEqual([{ add: 'init-sync-test' }, { add: 'dean' }]);
+  });
+
+  it('keeps the rest of an update when Jira refuses the parent, and warns', async () => {
+    await syncPlan(planPath, opts(mockFetch()));
+    calls.length = 0;
+    const refuseParent = async (url, init) => {
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      calls.push({ method: init.method, url, body });
+      if (init.method === 'PUT' && body.fields.parent && url.endsWith('BEP-3')) {
+        return new Response(JSON.stringify({ errors: { parent: 'cannot be changed' } }), { status: 400 });
+      }
+      return new Response(null, { status: 204 });
+    };
+    const r = await syncPlan(planPath, opts(refuseParent));
+    expect(r.errors).toEqual([]);
+    expect(r.updated).toContain('BEP-3');
+    expect(r.warnings).toEqual(['BEP-3: parent not updated (Jira PUT /rest/api/3/issue/BEP-3 failed (400): parent: cannot be changed)']);
+  });
+
+  it('reports issues under the epic that are no longer in the plan as orphans, without deleting them', async () => {
+    await syncPlan(planPath, opts(mockFetch()));
+    calls.length = 0;
+    const withSearch = async (url, init) => {
+      calls.push({ method: init.method, url, body: init.body ? JSON.parse(init.body) : undefined });
+      if (url.includes('/search/jql')) return new Response(JSON.stringify({ issues: [{ key: 'BEP-2' }, { key: 'BEP-9' }, { key: 'BEP-3' }, { key: 'BEP-7' }] }));
+      return new Response(null, { status: 204 });
+    };
+    const r = await syncPlan(planPath, opts(withSearch));
+    expect(r.orphans).toEqual(['BEP-7', 'BEP-9']);
+    const search = calls.find((c) => c.url.includes('/search/jql'));
+    expect(decodeURIComponent(search.url)).toContain('parent = BEP-1 OR parent in (BEP-2)');
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('retries the key write-back once after a create', async () => {
+    let writes = 0;
+    const flaky = (path, text) => {
+      writes += 1;
+      if (writes === 1) throw new Error('EBUSY');
+      writeFileSync(path, text);
+    };
+    const r = await syncPlan(planPath, { ...opts(mockFetch()), writeFile: flaky });
+    expect(r.errors).toEqual([]);
+    expect(parse(readFileSync(planPath, 'utf8')).epic.key).toBe('BEP-1');
+  });
+
+  it('fails loudly, naming the created key, when the write-back fails twice', async () => {
+    const r = await syncPlan(planPath, { ...opts(mockFetch()), writeFile: () => { throw new Error('EPERM'); } });
+    expect(r.created).toEqual([{ path: 'epic', key: 'BEP-1' }]);
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toContain('created BEP-1 for epic');
+    expect(r.errors[0]).toContain('key: BEP-1');
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
   });
 
   it('keeps already-created keys on partial failure and a re-run creates only the rest', async () => {

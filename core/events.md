@@ -13,6 +13,8 @@ Hook types map to events through adapters: each exports `mapEvents(hookType, pay
 
 The default `plan.drafted` handler injects the matching pieces (the work-breakdown practice) and records the expected `plan.yaml` (`data.planYamlPath`, else beside `data.planPath`) as pending in `pending-plans.json` in the log's directory (else `<project dir>/.bep`), keyed by absolute path. `task.closing` then blocks while a pending `plan.yaml` is missing or fails `practices/work-breakdown/plan.schema.json`; after 3 consecutive blocks, the next `stop_hook_active` stop is allowed with an escalation, logged and shown to the user as a `systemMessage`.
 
+Once `plan.yaml` is valid, `task.closing` syncs it to Jira and then reviews it. The sync runs only when the file changed since its last complete sync (`syncedHash` in `reviews.json`), so a failing review does not repeat the PUTs or overwrite edits made in Jira. It creates items without a key (writing each key back, retried once; a failed write-back names the created key), updates summary, description, labels (added or removed, so labels set in Jira stay) and parent, and reports issues under the epic that the plan no longer has as orphans in an escalation. It never deletes.
+
 Hook state and relative event paths are anchored to the project directory: `CLAUDE_PROJECT_DIR` when set, else the payload `cwd`. A `cd` into a submodule therefore does not move state or narrow the Definition-of-Done scan. State files are written atomically (`core/state.js`).
 
 ## Time limits

@@ -70,8 +70,8 @@ export function createJiraClient({ site, fetch: f = globalThis.fetch, getAuth, t
   return {
     request,
     createIssue: (/** @type {object} */ fields) => request('POST', '/rest/api/3/issue', { fields }),
-    updateIssue: (/** @type {string} */ key, /** @type {object} */ fields) =>
-      request('PUT', `/rest/api/3/issue/${encodeURIComponent(key)}`, { fields }),
+    updateIssue: (/** @type {string} */ key, /** @type {object} */ fields, /** @type {object} */ update = undefined) =>
+      request('PUT', `/rest/api/3/issue/${encodeURIComponent(key)}`, update ? { fields, update } : { fields }),
     addComment: (/** @type {string} */ key, /** @type {object} */ adfBody) =>
       request('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: adfBody }),
     getStatus: async (/** @type {string} */ key) => {
@@ -84,6 +84,7 @@ export function createJiraClient({ site, fetch: f = globalThis.fetch, getAuth, t
     },
     transition: (/** @type {string} */ key, /** @type {string} */ id) =>
       request('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
-    search: (/** @type {string} */ jql) => request('GET', `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}`),
+    search: (/** @type {string} */ jql, /** @type {string[]} */ fields = []) =>
+      request('GET', `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&maxResults=100${fields.length > 0 ? `&fields=${encodeURIComponent(fields.join(','))}` : ''}`),
   };
 }
