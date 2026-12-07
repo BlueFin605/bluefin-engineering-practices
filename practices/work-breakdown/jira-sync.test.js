@@ -30,14 +30,14 @@ stories:
         files: []
         acceptance:
           - Shipped
-        owner: dean
+        owner: human
         after: Build it
       - title: Check it
         description: Check.
         files: []
         acceptance:
           - Checked
-        owner: dean
+        owner: human
         after: BEP-99
 `;
 
@@ -97,9 +97,9 @@ describe('syncPlan', () => {
     expect(claude).toMatchObject({ issuetype: { name: 'Subtask' }, parent: { key: 'BEP-2' }, labels: ['init-sync-test'] });
     expect(JSON.stringify(claude.description)).toContain('Acceptance');
     expect(JSON.stringify(claude.description)).toContain('"code"');
-    expect(dean1.labels).toEqual(['init-sync-test', 'dean']);
+    expect(dean1.labels).toEqual(['init-sync-test', 'human']);
     expect(dean1.parent).toEqual({ key: 'BEP-2' });
-    expect(dean2.labels).toContain('dean');
+    expect(dean2.labels).toContain('human');
 
     const text = readFileSync(planPath, 'utf8');
     expect(text).toContain('# Plan for the sync tests');
@@ -123,7 +123,7 @@ describe('syncPlan', () => {
     await syncPlan(planPath, { ...opts(mockFetch()), humanOwner: 'Pat' });
     const posts = calls.filter((c) => c.method === 'POST').map((c) => JSON.stringify(c.body.fields.description));
     expect(posts[3]).toContain('needs: Pat. After: BEP-3.');
-    expect(posts.join('')).not.toContain('Dean');
+    expect(posts.join('')).not.toContain('Pat-x');
   });
 
   it('is idempotent: a re-run only PUTs (plus the orphan search)', async () => {
@@ -146,8 +146,8 @@ describe('syncPlan', () => {
     expect(puts['BEP-1'].update).toEqual({ labels: [{ add: 'init-sync-test' }] });
     expect(puts['BEP-2'].fields.parent).toEqual({ key: 'BEP-1' });
     expect(puts['BEP-3'].fields.parent).toEqual({ key: 'BEP-2' });
-    expect(puts['BEP-3'].update.labels).toEqual([{ add: 'init-sync-test' }, { remove: 'dean' }]);
-    expect(puts['BEP-4'].update.labels).toEqual([{ add: 'init-sync-test' }, { add: 'dean' }]);
+    expect(puts['BEP-3'].update.labels).toEqual([{ add: 'init-sync-test' }, { remove: 'human' }]);
+    expect(puts['BEP-4'].update.labels).toEqual([{ add: 'init-sync-test' }, { add: 'human' }]);
   });
 
   it('keeps the rest of an update when Jira refuses the parent, and warns', async () => {

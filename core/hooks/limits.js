@@ -1,5 +1,5 @@
-// Time limits for one hook run. Claude Code kills a hook at its configured timeout (300s in the
-// Home settings); a killed hook fails open, saves no state and orphans its children, and then the
+// Time limits for one hook run. Claude Code kills a hook at its configured timeout (`timeout` in your
+// Claude Code settings); a killed hook fails open, saves no state and orphans its children, and then the
 // same thing happens again next turn. So every hook run carries a total deadline that sits inside
 // the hook timeout, and each slow step (Jira calls, the reviewer, each check) is capped by it.
 
@@ -9,8 +9,6 @@ export const DEFAULT_CHECK_TIMEOUT_MS = 120_000;
 export const DEFAULT_DEADLINE_MS = 270_000;
 /** Do not start a review with less time than this left. */
 export const MIN_REVIEW_MS = 20_000;
-/** Do not start a check, or a Jira sync step, with less time than this left. */
-export const MIN_STEP_MS = 5_000;
 
 /**
  * Milliseconds left before the run's deadline (Infinity when there is none).

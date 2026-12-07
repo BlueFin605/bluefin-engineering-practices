@@ -31,7 +31,7 @@ describe('validatePlan', () => {
     ['zero stories', (p) => { p.stories = []; }, 'stories: must have at least 1 item'],
     ['story with no tasks', (p) => { p.stories[1].tasks = []; }, 'stories[1].tasks: must have at least 1 item'],
     ['task with no acceptance', (p) => { p.stories[0].tasks[1].acceptance = []; }, 'stories[0].tasks[1].acceptance: must have at least 1 item'],
-    ['bad owner', (p) => { p.stories[0].tasks[0].owner = 'bob'; }, 'stories[0].tasks[0].owner: must be one of claude, dean'],
+    ['bad owner', (p) => { p.stories[0].tasks[0].owner = 'bob'; }, 'stories[0].tasks[0].owner: must be one of claude, human'],
     ['unknown property', (p) => { p.stories[1].tasks[0].decription = 'x'; }, 'stories[1].tasks[0].decription: unknown property'],
     ['unknown top-level property', (p) => { p.extra = 1; }, 'extra: unknown property'],
     ['bad key', (p) => { p.epic.key = 'nope'; }, 'epic.key: "nope" does not match'],

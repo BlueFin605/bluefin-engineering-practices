@@ -10,12 +10,12 @@ Structure: Epic, then Story, then Task.
 - A story is one phase or deliverable. Every task belongs to a story.
 - Each task must be workable from its description and listed files alone: do not rely on the plan or the conversation for context.
 - Acceptance items are testable statements ("`npm test` passes", "GET /x returns 404 for an unknown id"), at least one per task.
-- Anything only the human can do (push or merge, deploys, credentials or accounts, decisions, manual checks) is its own task with `owner: dean`, plus `after: <title of the task it waits on>` when it waits on something. Never bury it as a step inside a `claude` task. `owner: dean` means the human owner.
+- Anything only the human can do (push or merge, deploys, credentials or accounts, decisions, manual checks) is its own task with `owner: human`, plus `after: <title of the task it waits on>` when it waits on something. Never bury it as a step inside a `claude` task. `owner: human` means the human owner.
 - Usually the last story is a release story holding those human tasks.
 - A change to docs (README, SYSDOC) or to an HTTP API gets its own task.
 - Leave every `key` field alone; sync fills them.
 
-Rules checked on stop: `project` is the tracker key (capitals), `initiative` is `init-` plus lowercase words, `owner` is `claude` or `dean`, `after` names another task title in this plan or an existing issue key, at least one story, every story has a task, every task has an acceptance item, and no unknown fields.
+Rules checked on stop: `project` is the tracker key (capitals), `initiative` is `init-` plus lowercase words, `owner` is `claude` or `human`, `after` names another task title in this plan or an existing issue key, at least one story, every story has a task, every task has an acceptance item, and no unknown fields.
 
 Example:
 
@@ -52,6 +52,6 @@ stories:
         files: []
         acceptance:
           - Change is live in production
-        owner: dean
+        owner: human
         after: Document the export endpoint
 ```

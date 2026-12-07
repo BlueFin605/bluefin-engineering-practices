@@ -29,5 +29,5 @@ stories:
         files: []
         acceptance:
           - Merged to main
-        owner: dean
+        owner: human
         after: BEP-12

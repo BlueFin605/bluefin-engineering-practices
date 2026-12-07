@@ -35,3 +35,18 @@ describe('parseConfig projectDir', () => {
     expect(parseConfig([], {}, dir).projectDir).toBeUndefined();
   });
 });
+
+describe('parseConfig string and number options', () => {
+  it('reads escalateTo, prDiffLimit, humanOwner and humanLabel', () => {
+    expect(withFile({ escalateTo: 'the lead', prDiffLimit: 5000, humanOwner: 'Pat', humanLabel: 'needs-human' })).toMatchObject({
+      escalateTo: 'the lead', prDiffLimit: 5000, humanOwner: 'Pat', humanLabel: 'needs-human',
+    });
+  });
+
+  it('leaves them undefined when missing or invalid', () => {
+    expect(withFile({})).toMatchObject({ escalateTo: undefined, prDiffLimit: undefined, humanOwner: undefined, humanLabel: undefined });
+    expect(withFile({ escalateTo: 5, prDiffLimit: 'x', humanOwner: '', humanLabel: ['a'] })).toMatchObject({
+      escalateTo: undefined, prDiffLimit: undefined, humanOwner: undefined, humanLabel: undefined,
+    });
+  });
+});

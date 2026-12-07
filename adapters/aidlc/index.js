@@ -41,8 +41,6 @@ function isUnder(p, prefix) {
   return a.startsWith(`${b}/`);
 }
 
-export { tokenize };
-
 /**
  * Value of `--name value` or `--name=value` in a token list.
  * @param {string[]} tokens
@@ -210,7 +208,8 @@ export function createAdapter(options = {}) {
             // without reading, so a Stop does not re-parse every audit shard every turn.
             if (!Number.isNaN(cursor) && statSync(`${recordAbs}/audit/${file}`).mtimeMs <= cursor) continue;
             text = readFileSync(`${recordAbs}/audit/${file}`, 'utf8');
-          } catch {
+          } catch (err) {
+            process.stderr.write(`bep: aidlc adapter could not read audit shard ${file}: ${err.message}\n`);
             continue;
           }
           for (const b of parseAuditBlocks(text)) {
@@ -260,7 +259,8 @@ export function createAdapter(options = {}) {
           if (typeof command === 'string' && isApproveCommand(command, stage)) return scanApprovals(cwd, root, true);
         }
         return [];
-      } catch {
+      } catch (err) {
+        process.stderr.write(`bep: aidlc adapter failed to map ${hookType} event: ${err.message}\n`);
         return [];
       }
     },

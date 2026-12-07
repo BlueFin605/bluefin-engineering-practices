@@ -9,12 +9,12 @@ import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { renderContext, selectPieces } from '../loader/index.js';
 import { MIN_REVIEW_MS, remaining } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
-// Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
-// practice-supplied check once more than one practice needs a Stop-time format check.
 import { runDod } from './dod.js';
 import { planApproved } from './plan-approved.js';
 import { prChanged } from './pr-review.js';
 import { syncPlan, toAdf } from '../../practices/work-breakdown/jira-sync.js';
+// Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
+// practice-supplied check once more than one practice needs a Stop-time format check.
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
 
 const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'practices', 'work-breakdown', 'review-checklist.md');
@@ -51,6 +51,7 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed (tests inject it; defaults to execFileSync).
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer (default 200000).
  * @property {string} [humanOwner] How plan tickets name the human owner (default "human owner").
+ * @property {string} [humanLabel] Jira label for human-owned tasks (default "human").
  * @property {number} [checkTimeoutMs] Per-check timeout for the Definition-of-Done gate.
  * @property {() => import('../loader/index.js').Piece[]} getPieces Pieces from the configured pack and profile (loaded lazily, once).
  */
@@ -172,7 +173,7 @@ async function reviewPlanFile(ctx, file) {
     checks.push({ name: 'jira-sync', skipped: 'unchanged since last sync' });
   } else if (jira) {
     try {
-      const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth, humanOwner: ctx.humanOwner, deadline: ctx.deadline });
+      const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth, humanOwner: ctx.humanOwner, humanLabel: ctx.humanLabel, deadline: ctx.deadline });
       checks.push({ name: 'jira-sync', ok: sync.errors.length === 0, created: sync.created.length, updated: sync.updated.length, orphans: sync.orphans.length });
       escalations.push(...sync.warnings.map((w) => `Jira sync of ${path}: ${w}`));
       if (sync.orphans.length > 0) {

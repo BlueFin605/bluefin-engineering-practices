@@ -13,7 +13,7 @@ const spec = read('fixtures/spec.md');
 const run = (name) => review({ checklist, artifacts: [{ name: 'plan.yaml', text: read(`fixtures/${name}.yaml`) }], spec });
 
 describe('plan reviewer (live)', () => {
-  for (const name of ['bad-vague-acceptance', 'bad-oversized-buried-dean']) {
+  for (const name of ['bad-vague-acceptance', 'bad-oversized-buried-human']) {
     it(`fails ${name}`, async () => {
       const r = await run(name);
       expect(r.ok, r.reason).toBe(true);

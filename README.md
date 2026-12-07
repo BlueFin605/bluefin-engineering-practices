@@ -70,6 +70,7 @@ Options go on the command line, or in a JSON file named by the `BEP_CONFIG` envi
 | `--jira-config <file>` | `jira` | JSON file holding the Jira block, or put a `jira` object straight in `BEP_CONFIG`. |
 | `--jira-config-path <dotted.path>` | | Where the Jira block sits in that file. Default `practices.jira`. |
 | | `humanOwner` | How plan tickets name the human owner. Default `human owner`. |
+| | `humanLabel` | Jira label on tasks for the human owner. Default `human`. |
 | | `escalateTo` | Who the agent is told to ask after repeated gate failures. Default: the human owner. |
 | | `checkTimeoutMs` | Timeout per check. Default 120000. |
 | | `reviewTimeoutMs` | Timeout for one review. Default 100000. |

@@ -2,9 +2,10 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runHook } from '../../core/hooks/run.js';
-import { createAdapter, isApproveCommand, mapEvents as envMapEvents, parseAuditBlocks, tokenize } from './index.js';
+import { createAdapter, isApproveCommand, mapEvents as envMapEvents, parseAuditBlocks } from './index.js';
+import { tokenize } from '../../core/shell.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtures = join(here, '..', '..', 'test', 'fixtures', 'aidlc');
@@ -273,6 +274,18 @@ describe('robustness and helpers', () => {
 
   it('module-level mapEvents reads options from the environment', () => {
     expect(envMapEvents('PostToolUse', { cwd, tool_name: 'Write', tool_input: { file_path: `${cwd}/x.txt` } })).toEqual([]);
+  });
+
+  it('writes a stderr line when mapping fails, and still does not throw', () => {
+    const payload = {};
+    Object.defineProperty(payload, 'cwd', { get() { throw new Error('boom'); } });
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(adapter().mapEvents('PostToolUse', payload)).toEqual([]);
+      expect(spy.mock.calls.map((c) => String(c[0])).join('')).toContain('boom');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('tokenizes compound commands with quotes', () => {

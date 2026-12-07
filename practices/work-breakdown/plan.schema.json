@@ -41,7 +41,7 @@
                 "description": { "type": "string", "minLength": 1 },
                 "files": { "type": "array", "items": { "type": "string", "minLength": 1 } },
                 "acceptance": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
-                "owner": { "type": "string", "enum": ["claude", "dean"] },
+                "owner": { "type": "string", "enum": ["claude", "human"] },
                 "after": { "type": "string", "minLength": 1 },
                 "key": { "type": "string", "pattern": "^[A-Z][A-Z0-9]+-\\d+$" }
               }

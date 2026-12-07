@@ -25,7 +25,7 @@ Claude Code kills a hook at its `timeout`; a killed hook fails open, saves no st
 
 | BEP_CONFIG key | Default | What |
 |---|---|---|
-| `deadlineMs` | 270000 | Total time for one hook run. Keep it below the hook `timeout` (300s in the Home settings). |
+| `deadlineMs` | 270000 | Total time for one hook run. Keep it below the hook `timeout` (the hook `timeout` in your Claude Code settings). |
 | `checkTimeoutMs` | 120000 | Each Definition-of-Done or pull-request check. |
 | `reviewTimeoutMs` | 100000 | Each reviewer run. |
 
@@ -35,7 +35,9 @@ Every loop-guard give-up and every deadline skip sets a top-level `systemMessage
 
 Data shapes from the AI-DLC adapter (`adapters/aidlc`): `plan.drafted {recordDir, planPath, planYamlPath, hash, changedFiles}`, `plan.approved {recordDir, approvedAt, planYamlPath}`.
 
-The default `plan.approved` handler reads `plan.yaml` (`data.planYamlPath`, else `<recordDir>/inception/delivery-planning/plan.yaml`) and moves its Jira tickets to `Ready` (dean tasks without `after` to `Waiting for Action`, dean tasks with `after` untouched). Only tickets still in `Backlog` move: a plan approved again mid-build never drags `In Progress` or `Done` work back; others are logged as skipped. Transitions are looked up per issue. It needs the `jira` hook config (`--jira-config <json file>` with `--jira-config-path`, default `practices.jira`, or a `jira` key in `BEP_CONFIG`). Failures and missing config are logged as an escalation and never block.
+Tickets for human-owned tasks name the owner via BEP_CONFIG `humanOwner` (default "human owner") and carry the Jira label from BEP_CONFIG `humanLabel` (default `human`).
+
+The default `plan.approved` handler reads `plan.yaml` (`data.planYamlPath`, else `<recordDir>/inception/delivery-planning/plan.yaml`) and moves its Jira tickets to `Ready` (human tasks without `after` to `Waiting for Action`, human tasks with `after` untouched). Only tickets still in `Backlog` move: a plan approved again mid-build never drags `In Progress` or `Done` work back; others are logged as skipped. Transitions are looked up per issue. It needs the `jira` hook config (`--jira-config <json file>` with `--jira-config-path`, default `practices.jira`, or a `jira` key in `BEP_CONFIG`). Failures and missing config are logged as an escalation and never block.
 
 ## pr.changed
 

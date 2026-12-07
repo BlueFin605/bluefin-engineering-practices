@@ -89,12 +89,12 @@ export function toAdf(text) {
  * description, labels, parent), write each new key back into the file as soon as it exists, and
  * report issues under the epic that the plan no longer has.
  * @param {string} planPath
- * @param {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>, humanOwner?: string, deadline?: number, writeFile?: typeof writeFileSync}} opts
+ * @param {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>, humanOwner?: string, humanLabel?: string, deadline?: number, writeFile?: typeof writeFileSync}} opts
  *   `humanOwner` names the human owner in tickets (default "human owner"). `deadline` (absolute `Date.now()` time):
  *   no item is started with less than one request timeout left; the result is then `deferred`. `writeFile` is for tests.
  * @returns {Promise<SyncResult>}
  */
-export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, humanOwner = 'human owner', deadline, writeFile = writeFileSync }) {
+export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, humanOwner = 'human owner', humanLabel = 'human', deadline, writeFile = writeFileSync }) {
   /** @type {SyncResult} */
   const result = { created: [], updated: [], errors: [], orphans: [], warnings: [] };
   const timeLeft = () => deadline === undefined || deadline - Date.now() >= DEFAULT_REQUEST_TIMEOUT_MS + 1000;
@@ -128,24 +128,24 @@ export async function syncPlan(planPath, { site, credential, fetch: f, getAuth, 
 
   const taskDescription = (/** @type {any} */ t) => {
     let text = '';
-    if (t.owner === 'dean') text += `needs: ${humanOwner}.${t.after ? ` After: ${keyOfAfter(t.after)}.` : ''}\n\n`;
+    if (t.owner === 'human') text += `needs: ${humanOwner}.${t.after ? ` After: ${keyOfAfter(t.after)}.` : ''}\n\n`;
     text += t.description;
     if (t.files.length > 0) text += `\n\nFiles\n${t.files.map((/** @type {string} */ x) => `- \`${x}\``).join('\n')}`;
     text += `\n\nAcceptance\n${t.acceptance.map((/** @type {string} */ x) => `- ${x}`).join('\n')}`;
     return text;
   };
 
-  // `removeLabels` keeps an owner change in step: a task that is no longer dean's loses `dean`.
+  // `removeLabels` keeps an owner change in step: a task that is no longer human's loses the human label.
   const ordered = [
     { ref: epic, path: epic.path, yamlPath: epic.yamlPath, summary: plan.epic.title, text: () => `${plan.epic.description}\n\nSpec: ${plan.spec}`, type: 'Epic', extra: () => ({}), labels: () => labels, removeLabels: () => [] },
     ...stories.map((x) => ({
       ref: x, path: x.path, yamlPath: x.yamlPath, summary: x.s.title, text: () => x.s.scope, type: 'Story', labels: () => labels, removeLabels: () => [],
       extra: () => ({ parent: { key: epic.key } }),
     })),
-    ...[...tasks.filter((x) => x.t.owner !== 'dean'), ...tasks.filter((x) => x.t.owner === 'dean')].map((x) => ({
+    ...[...tasks.filter((x) => x.t.owner !== 'human'), ...tasks.filter((x) => x.t.owner === 'human')].map((x) => ({
       ref: x, path: x.path, yamlPath: x.yamlPath, summary: x.t.title, text: () => taskDescription(x.t), type: 'Subtask',
-      labels: () => (x.t.owner === 'dean' ? [...labels, 'dean'] : labels),
-      removeLabels: () => (x.t.owner === 'dean' ? [] : ['dean']),
+      labels: () => (x.t.owner === 'human' ? [...labels, humanLabel] : labels),
+      removeLabels: () => (x.t.owner === 'human' ? [] : [humanLabel]),
       extra: () => ({ parent: { key: x.story.key } }),
     })),
   ];
