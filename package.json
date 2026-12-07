@@ -10,7 +10,8 @@
   },
   "scripts": {
     "test": "vitest run",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:jira": "vitest run --config vitest.int.config.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
