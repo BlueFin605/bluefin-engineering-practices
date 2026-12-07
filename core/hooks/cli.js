@@ -1,0 +1,28 @@
+import { parseConfig } from './config.js';
+import { runHook } from './run.js';
+
+/** @returns {Promise<string>} */
+async function readStdin() {
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Shared body of the entry scripts. Always exits 0: infrastructure faults fail open and
+ * only the gates decide blocking.
+ * @param {string} hookType
+ * @param {string[]} argv CLI args after the script name.
+ */
+export async function main(hookType, argv) {
+  try {
+    const raw = await readStdin();
+    const payload = raw.trim() ? JSON.parse(raw) : {};
+    const config = parseConfig(argv, process.env, payload.cwd || process.cwd());
+    const { output } = await runHook(hookType, payload, config);
+    if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
+  } catch (err) {
+    process.stderr.write(`bep: ${hookType} hook failed open: ${err.message}\n`);
+  }
+  process.exitCode = 0;
+}

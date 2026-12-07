@@ -17,5 +17,9 @@
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "picomatch": "^4.0.7",
+    "yaml": "^2.9.1"
   }
 }

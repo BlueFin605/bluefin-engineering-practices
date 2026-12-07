@@ -1,0 +1,177 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { matchFiles } from '../loader/index.js';
+
+/**
+ * @typedef {import('../loader/index.js').Piece} Piece
+ */
+
+/**
+ * @typedef {object} CheckResult
+ * @property {string} pieceId
+ * @property {string} command
+ * @property {string} dir Directory the command ran in.
+ * @property {number|null} exitCode `null` when killed (timeout) or failed to start.
+ * @property {number} durationMs
+ * @property {string} output Combined stdout/stderr (untrimmed).
+ * @property {boolean} timedOut
+ */
+
+/**
+ * @typedef {object} GateResult
+ * @property {'allow'|'block'} decision
+ * @property {string} reason
+ * @property {CheckResult[]} results
+ */
+
+/**
+ * @typedef {object} RunOptions
+ * @property {string} root Repo root that relative changed files are relative to.
+ * @property {number} [timeoutMs] Per-check timeout; default 300000.
+ */
+
+const DEFAULT_TIMEOUT_MS = 300000;
+const TAIL_LINES = 60;
+
+/**
+ * @param {string} dir
+ * @returns {boolean} true when dir holds a package.json or a *.csproj
+ */
+function isProjectDir(dir) {
+  if (existsSync(join(dir, 'package.json'))) return true;
+  try {
+    return readdirSync(dir).some((n) => n.toLowerCase().endsWith('.csproj'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Nearest ancestor of `file` (inclusive of its own directory), bounded by `root`,
+ * that holds a package.json or *.csproj. Falls back to `root` when none is found.
+ * @param {string} file Absolute path.
+ * @param {string} root Absolute root.
+ * @returns {string}
+ */
+function resolveProjectDir(file, root) {
+  let dir = dirname(file);
+  for (;;) {
+    if (isProjectDir(dir)) return dir;
+    if (dir === root) return root;
+    const parent = dirname(dir);
+    if (parent === dir) return root;
+    dir = parent;
+  }
+}
+
+/**
+ * Last `n` lines of text.
+ * @param {string} text
+ * @param {number} n
+ * @returns {string}
+ */
+function tail(text, n) {
+  const lines = text.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
+  return lines.length <= n ? lines.join('\n') : lines.slice(-n).join('\n');
+}
+
+/**
+ * Kill a spawned shell and its children.
+ * @param {import('node:child_process').ChildProcess} child
+ */
+function killTree(child) {
+  if (child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' });
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      child.kill('SIGKILL');
+    }
+  }
+}
+
+/**
+ * Run one shell command in `dir`.
+ * @param {string} pieceId
+ * @param {string} command
+ * @param {string} dir
+ * @param {number} timeoutMs
+ * @returns {Promise<CheckResult>}
+ */
+function runCommand(pieceId, command, dir, timeoutMs) {
+  return new Promise((resolvePromise) => {
+    const started = Date.now();
+    let output = '';
+    let timedOut = false;
+    let settled = false;
+    const child = spawn(command, {
+      cwd: dir,
+      shell: true,
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+    const finish = (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise({ pieceId, command, dir, exitCode, durationMs: Date.now() - started, output, timedOut });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child);
+    }, timeoutMs);
+    child.stdout.on('data', (d) => (output += d));
+    child.stderr.on('data', (d) => (output += d));
+    child.on('error', (err) => {
+      output += `${err.message}\n`;
+      finish(null);
+    });
+    child.on('close', (code) => finish(timedOut ? null : code));
+  });
+}
+
+/**
+ * Run each piece's `check` command in the project directory above each matching
+ * changed file, sequentially, de-duplicated per (command, dir).
+ * @param {Piece[]} pieces
+ * @param {string[]} changedFiles Relative to `opts.root`, or absolute.
+ * @param {RunOptions} opts
+ * @returns {Promise<GateResult>}
+ */
+export async function runChecks(pieces, changedFiles, opts) {
+  const root = resolve(opts.root);
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const relFiles = changedFiles.map((f) => (isAbsolute(f) ? relative(root, f) : f));
+
+  /** @type {Map<string, {pieceId: string, command: string, dir: string}>} */
+  const jobs = new Map();
+  for (const piece of pieces) {
+    if (!piece.check) continue;
+    for (const rel of matchFiles(piece, relFiles)) {
+      const dir = resolveProjectDir(resolve(root, rel), root);
+      const key = `${piece.check}\u0000${dir}`;
+      if (!jobs.has(key)) jobs.set(key, { pieceId: piece.id, command: piece.check, dir });
+    }
+  }
+
+  /** @type {CheckResult[]} */
+  const results = [];
+  for (const job of jobs.values()) {
+    results.push(await runCommand(job.pieceId, job.command, job.dir, timeoutMs));
+  }
+
+  const failed = results.filter((r) => r.exitCode !== 0);
+  if (failed.length === 0) {
+    return { decision: 'allow', reason: results.length ? 'All checks passed.' : 'No checks apply.', results };
+  }
+  const reason = failed
+    .map((r) => {
+      const why = r.timedOut ? `timed out after ${timeoutMs}ms` : `exited with code ${r.exitCode}`;
+      return `Check failed (${r.pieceId}): \`${r.command}\` in ${r.dir} ${why}.\n${tail(r.output, TAIL_LINES)}`;
+    })
+    .join('\n\n');
+  return { decision: 'block', reason, results };
+}
