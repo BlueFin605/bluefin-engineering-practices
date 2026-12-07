@@ -1,0 +1,322 @@
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+
+/** Escalations listed in the Markdown report; the rest are counted only. */
+const ESCALATION_CAP = 20;
+
+const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]';
+
+/**
+ * One event-log line as written by core/log.js. Optional fields are checked before use:
+ * later tickets add `costUsd` and `initiative`, and older lines lack them.
+ *
+ * @typedef {object} Entry
+ * @property {string} ts
+ * @property {string} event
+ * @property {string} [repo]
+ * @property {'allow'|'block'} [decision]
+ * @property {number} [durationMs]
+ * @property {number} [tokens]
+ * @property {number} [costUsd]
+ * @property {string} [initiative]
+ * @property {string} [escalation]
+ */
+
+/**
+ * Totals over a group of lines. Numeric fields are null when no line in the group
+ * carries the value; they render as `-`.
+ *
+ * @typedef {object} Aggregate
+ * @property {string} key Event name, repo or initiative (`-` when absent).
+ * @property {number} count
+ * @property {number} blocks
+ * @property {number} blockRate Fraction from 0 to 1.
+ * @property {number} escalations
+ * @property {number|null} meanMs Mean of `durationMs`.
+ * @property {number|null} tokens Sum of `tokens`.
+ * @property {number|null} costUsd Sum of `costUsd`.
+ */
+
+/**
+ * @typedef {object} Escalation
+ * @property {string} ts
+ * @property {string} event
+ * @property {string} text The line's `escalation` value.
+ */
+
+/**
+ * @typedef {object} Summary
+ * @property {number} total Valid events counted after the `since` filter.
+ * @property {number} skipped Non-blank lines that are not a usable event: malformed JSON,
+ *   not a JSON object, or without a string `event` and a parseable `ts`.
+ * @property {number} filtered Valid events dropped because they are before `since`.
+ * @property {string|null} since The `since` value as given, or null.
+ * @property {{first: string, last: string}|null} period Earliest and latest `ts` kept.
+ * @property {Aggregate} all Totals over every kept event.
+ * @property {Aggregate[]} byEvent Sorted by count, then name.
+ * @property {Aggregate[]} byRepo Sorted by count, then name.
+ * @property {Aggregate[]|null} byInitiative Null when no kept line has an initiative.
+ * @property {Escalation[]} escalations Oldest first.
+ */
+
+/**
+ * @param {unknown} v
+ * @returns {number|null}
+ */
+function finite(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * @param {unknown} v
+ * @returns {string|null} The value when it is a non-blank string.
+ */
+function present(v) {
+  return typeof v === 'string' && v.trim() !== '' ? v : null;
+}
+
+/**
+ * @param {unknown} v
+ * @returns {string} The value as one trimmed line.
+ */
+function flat(v) {
+  return String(v).replace(/\s*\r?\n\s*/g, ' ').trim();
+}
+
+/**
+ * @param {unknown} v
+ * @returns {string} One line, with pipes escaped for a Markdown table cell.
+ */
+function cell(v) {
+  return flat(v).replace(/\|/g, '\\|');
+}
+
+/**
+ * @param {unknown} err
+ * @returns {string}
+ */
+function errorMessage(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * @param {string} line
+ * @returns {Entry|null} The parsed event, or null when the line is not usable.
+ */
+function parseLine(line) {
+  let value;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (typeof value.event !== 'string' || typeof value.ts !== 'string') return null;
+  if (Number.isNaN(Date.parse(value.ts))) return null;
+  return /** @type {Entry} */ (value);
+}
+
+/**
+ * @param {string} key
+ * @param {Entry[]} entries
+ * @returns {Aggregate}
+ */
+function aggregate(key, entries) {
+  const count = entries.length;
+  const blocks = entries.filter((e) => e.decision === 'block').length;
+  const escalations = entries.filter((e) => present(e.escalation) !== null).length;
+  const durations = entries.map((e) => finite(e.durationMs)).filter((v) => v !== null);
+  const tokens = entries.map((e) => finite(e.tokens)).filter((v) => v !== null);
+  const costs = entries.map((e) => finite(e.costUsd)).filter((v) => v !== null);
+  const sum = (/** @type {number[]} */ xs) => xs.reduce((a, b) => a + b, 0);
+  return {
+    key,
+    count,
+    blocks,
+    blockRate: count === 0 ? 0 : blocks / count,
+    escalations,
+    meanMs: durations.length === 0 ? null : sum(durations) / durations.length,
+    tokens: tokens.length === 0 ? null : sum(tokens),
+    costUsd: costs.length === 0 ? null : sum(costs),
+  };
+}
+
+/**
+ * @param {Entry[]} entries
+ * @param {(e: Entry) => string} keyOf
+ * @returns {Aggregate[]}
+ */
+function groupBy(entries, keyOf) {
+  /** @type {Map<string, Entry[]>} */
+  const groups = new Map();
+  for (const e of entries) {
+    const key = keyOf(e);
+    const group = groups.get(key);
+    if (group) group.push(e);
+    else groups.set(key, [e]);
+  }
+  return [...groups.entries()]
+    .map(([key, group]) => aggregate(key, group))
+    .sort((a, b) => {
+      if (a.count !== b.count) return b.count - a.count;
+      if (a.key === b.key) return 0;
+      return a.key < b.key ? -1 : 1;
+    });
+}
+
+/**
+ * Summarise event-log lines (JSONL, as written by core/log.js). Blank lines are ignored.
+ * Lines that are not a usable event are counted in `skipped` rather than thrown.
+ *
+ * @param {Iterable<string>} lines Raw JSONL lines.
+ * @param {{since?: string}} [options] Keep only events whose `ts` is at or after this ISO date or timestamp.
+ * @returns {Summary}
+ * @throws {RangeError} When `since` is not a parseable date.
+ */
+export function summarize(lines, { since } = {}) {
+  const sinceText = since ?? null;
+  const sinceMs = sinceText === null ? null : Date.parse(sinceText);
+  if (sinceMs !== null && Number.isNaN(sinceMs)) throw new RangeError(`invalid --since date: "${sinceText}"`);
+
+  let skipped = 0;
+  let filtered = 0;
+  /** @type {Entry[]} */
+  const entries = [];
+  for (const line of lines) {
+    if (line.trim() === '') continue;
+    const entry = parseLine(line);
+    if (entry === null) skipped += 1;
+    else if (sinceMs !== null && Date.parse(entry.ts) < sinceMs) filtered += 1;
+    else entries.push(entry);
+  }
+
+  const byTime = [...entries].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  const hasInitiatives = entries.some((e) => present(e.initiative) !== null);
+
+  return {
+    total: entries.length,
+    skipped,
+    filtered,
+    since: sinceText,
+    period: byTime.length === 0 ? null : { first: byTime[0].ts, last: byTime[byTime.length - 1].ts },
+    all: aggregate('All events', entries),
+    byEvent: groupBy(entries, (e) => e.event),
+    byRepo: groupBy(entries, (e) => present(e.repo) ?? '-'),
+    byInitiative: hasInitiatives ? groupBy(entries, (e) => present(e.initiative) ?? '-') : null,
+    escalations: byTime
+      .filter((e) => present(e.escalation) !== null)
+      .map((e) => ({ ts: e.ts, event: e.event, text: String(e.escalation) })),
+  };
+}
+
+/**
+ * @param {Aggregate} a
+ * @returns {string}
+ */
+function metricCells(a) {
+  const mean = a.meanMs === null ? '-' : String(Math.round(a.meanMs));
+  const tokens = a.tokens === null ? '-' : String(Math.round(a.tokens));
+  const cost = a.costUsd === null ? '-' : `$${a.costUsd.toFixed(4)}`;
+  return `${a.count} | ${a.blocks} | ${Math.round(a.blockRate * 100)}% | ${a.escalations} | ${mean} | ${tokens} | ${cost}`;
+}
+
+/**
+ * @param {string} title
+ * @param {string} label Header of the first column.
+ * @param {Aggregate[]} rows
+ * @param {Aggregate} [total] Appended as a bold total row when given.
+ * @returns {string[]}
+ */
+function section(title, label, rows, total) {
+  const lines = [
+    `## ${title}`,
+    '',
+    `| ${label} | Count | Blocks | Block rate | Escalations | Mean ms | Tokens | Cost |`,
+    '|---|---|---|---|---|---|---|---|',
+    ...rows.map((a) => `| ${cell(a.key)} | ${metricCells(a)} |`),
+  ];
+  if (total) lines.push(`| **Total** | ${metricCells(total)} |`);
+  return [...lines, ''];
+}
+
+/**
+ * Markdown report for pasting into a retrospective.
+ *
+ * @param {Summary} summary
+ * @returns {string}
+ */
+export function toMarkdown(summary) {
+  const out = ['# Event log summary', ''];
+  out.push(`- Period: ${summary.period ? `${summary.period.first} to ${summary.period.last}` : '-'}`);
+  out.push(`- Events: ${summary.total}`);
+  out.push(`- Skipped (malformed): ${summary.skipped}`);
+  if (summary.since !== null) out.push(`- Since: ${cell(summary.since)} (${summary.filtered} earlier events excluded)`);
+  out.push('');
+
+  if (summary.total === 0) {
+    out.push('No events in range.', '');
+  } else {
+    out.push(...section('By event', 'Event', summary.byEvent, summary.all));
+    out.push(...section('By repo', 'Repo', summary.byRepo));
+    if (summary.byInitiative) out.push(...section('By initiative', 'Initiative', summary.byInitiative));
+  }
+
+  out.push('## Escalations', '');
+  if (summary.escalations.length === 0) out.push('None.');
+  for (const e of summary.escalations.slice(0, ESCALATION_CAP)) {
+    out.push(`- ${flat(e.ts)} \`${flat(e.event)}\`: ${flat(e.text)}`);
+  }
+  const more = summary.escalations.length - ESCALATION_CAP;
+  if (more > 0) out.push(`- ...and ${more} more`);
+
+  return `${out.join('\n')}\n`;
+}
+
+/**
+ * CLI body. Prints the Markdown summary to stdout.
+ *
+ * @param {string[]} argv Arguments after the script name.
+ * @returns {number} Exit code: 0 on success, 1 when the log cannot be read, 2 on a usage error.
+ */
+export function main(argv) {
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: argv,
+      options: { log: { type: 'string' }, since: { type: 'string' } },
+    }));
+  } catch (err) {
+    console.error(`${errorMessage(err)}\n${USAGE}`);
+    return 2;
+  }
+  if (!values.log) {
+    console.error(`--log is required\n${USAGE}`);
+    return 2;
+  }
+
+  let text;
+  try {
+    text = readFileSync(values.log, 'utf8');
+  } catch (err) {
+    const missing = /** @type {{code?: string}} */ (err).code === 'ENOENT';
+    console.error(
+      missing ? `log file not found: ${values.log}` : `cannot read log file ${values.log}: ${errorMessage(err)}`,
+    );
+    return 1;
+  }
+
+  let summary;
+  try {
+    summary = summarize(text.split(/\r?\n/), { since: values.since });
+  } catch (err) {
+    console.error(`${errorMessage(err)}\n${USAGE}`);
+    return 2;
+  }
+  process.stdout.write(toMarkdown(summary));
+  return 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = main(process.argv.slice(2));
+}
