@@ -10,3 +10,5 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `pr.changed` | A pull request was opened or its branch was pushed; checks and code review re-run. |
 
 Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `Stop` to `task.closing`; project adapters are added with `--adapter <module>`.
+
+Data shapes from the AI-DLC adapter (`adapters/aidlc`): `plan.drafted {recordDir, planPath, hash, changedFiles}`, `plan.approved {recordDir, approvedAt}`.

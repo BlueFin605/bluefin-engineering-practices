@@ -1,0 +1,1 @@
+{"session_id":"sess-1","transcript_path":"/tmp/transcript.jsonl","cwd":"__CWD__","permission_mode":"default","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"aidlc engine orchestrate report --stage delivery-planning --result rejected --user-input \"Request Changes\" --reason 'too big'"},"tool_response":{"success":true},"tool_use_id":"toolu_01"}
