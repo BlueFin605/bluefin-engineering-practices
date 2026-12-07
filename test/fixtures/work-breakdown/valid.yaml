@@ -1,0 +1,33 @@
+project: BEP
+initiative: init-vertical-slice
+spec: docs/engineering-practices/specs/design.md
+epic:
+  title: Plan format
+  description: Define and enforce plan.yaml.
+stories:
+  - title: Schema
+    scope: The schema and validator.
+    tasks:
+      - title: Write schema
+        description: Add the JSON schema.
+        files: [practices/work-breakdown/plan.schema.json]
+        acceptance:
+          - Valid plans pass
+        owner: claude
+      - title: Write docs
+        description: Document the format.
+        files: [README.md]
+        acceptance:
+          - README mentions plan.yaml
+        owner: claude
+        after: Write schema
+  - title: Release
+    scope: Ship it.
+    tasks:
+      - title: Merge
+        description: Merge the branch.
+        files: []
+        acceptance:
+          - Merged to main
+        owner: dean
+        after: BEP-12

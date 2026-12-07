@@ -1,0 +1,55 @@
+project: DEMO
+initiative: init-csv-export
+spec: spec.md
+epic:
+  title: CSV export of widgets
+  description: Users can download all widgets as a CSV file from the API and the UI.
+stories:
+  - title: Export endpoint
+    scope: Backend endpoint that streams all widgets as CSV.
+    tasks:
+      - title: Implement GET /widgets/export
+        description: Add a route that reads every widget through the existing WidgetRepository and streams it as CSV with a header row. Reuse the csv-writer helper already used by reports.
+        files: [src/widgets/export.ts, src/widgets/export.test.ts]
+        acceptance:
+          - GET /widgets/export returns 200 with content-type text/csv and a header row
+          - GET /widgets/export returns only the header row when there are no widgets
+          - npm test passes
+        owner: claude
+      - title: Document the export endpoint
+        description: Add the endpoint, its parameters and an example response to the API section of the README.
+        files: [README.md]
+        acceptance:
+          - README documents GET /widgets/export with an example
+        owner: claude
+        after: Implement GET /widgets/export
+  - title: Export button
+    scope: UI button that downloads the CSV.
+    tasks:
+      - title: Add Export button to the widget list
+        description: Add a button to the widget list header that downloads /widgets/export. Disable it while the request is in flight.
+        files: [src/ui/widget-list.tsx, src/ui/widget-list.test.tsx]
+        acceptance:
+          - Clicking Export requests /widgets/export once
+          - The button is disabled while the download is in flight
+          - npm test passes
+        owner: claude
+        after: Implement GET /widgets/export
+  - title: Release
+    scope: Ship the change.
+    tasks:
+      - title: Merge and deploy
+        description: Review the branch, merge it and run the deploy workflow.
+        files: []
+        acceptance:
+          - Branch merged to main
+          - Deploy workflow succeeded
+        owner: dean
+        after: Add Export button to the widget list
+      - title: Smoke test the export in production
+        description: Open the live app, press Export and check the downloaded file opens in a spreadsheet.
+        files: []
+        acceptance:
+          - The downloaded CSV opens and lists the widgets
+        owner: dean
+        after: Merge and deploy

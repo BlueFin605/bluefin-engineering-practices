@@ -1,17 +1,30 @@
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadPieces } from '../loader/index.js';
 import { appendLog, repoName } from '../log.js';
 import { mapEvents as coreMapEvents } from './core-adapter.js';
 import { contextHandler, defaultHandlers } from './handlers.js';
+import { DEFAULT_DEADLINE_MS } from './limits.js';
 
 /**
  * @typedef {import('./handlers.js').HandlerResult} HandlerResult
- * @typedef {{mapEvents: (hookType: string, payload: Record<string, any>) => Array<{event: string, data: Record<string, any>}>}} Adapter
+ * @typedef {{mapEvents: (hookType: string, payload: Record<string, any>, opts?: {exec?: import('./core-adapter.js').Exec, projectDir?: string}) => Array<{event: string, data: Record<string, any>}>}} Adapter
  *
  * @typedef {object} RunConfig
  * @property {string[]} [packs]
  * @property {string[]} [profiles]
  * @property {string} [log]
+ * @property {string} [projectDir] Claude Code project directory (CLAUDE_PROJECT_DIR): anchors hook state and relative event paths; default the payload cwd.
+ * @property {{site: string, credential: string}} [jira] Jira site and credential name for handlers that touch Jira.
+ * @property {import('./handlers.js').HandlerContext['review']} [review] Plan reviewer override (tests; defaults to `claude -p`).
+ * @property {number} [reviewTimeoutMs]
+ * @property {string} [escalateTo] Who the Definition-of-Done escalation tells the agent to ask; default "ask the human owner".
+ * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
+ * @property {number} [checkTimeoutMs]
+ * @property {number} [deadlineMs] Total time this hook run may spend (default 270000, inside the 300s hook timeout).
+ * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed detection and review (tests; defaults to execFileSync).
+ * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer.
+ * @property {string} [humanOwner] How plan tickets name the human owner.
  * @property {Array<string|Adapter>} [adapters] Module paths (absolute) or adapter objects, after the core adapter.
  * @property {Record<string, (ctx: import('./handlers.js').HandlerContext) => HandlerResult | Promise<HandlerResult>>} [handlers] Overrides on top of the defaults.
  */
@@ -23,33 +36,37 @@ import { contextHandler, defaultHandlers } from './handlers.js';
  */
 
 /**
- * Combine handler results: any block wins (reasons joined), contexts concatenated.
+ * Combine handler results: any block wins (reasons joined), contexts and system messages concatenated.
  * @param {HandlerResult[]} results
- * @returns {{decision: 'allow'|'block', reason?: string, additionalContext?: string}}
+ * @returns {{decision: 'allow'|'block', reason?: string, additionalContext?: string, systemMessage?: string}}
  */
 export function mergeResults(results) {
   const blocks = results.filter((r) => r.decision === 'block');
   const contexts = results.map((r) => r.additionalContext).filter(Boolean);
-  /** @type {{decision: 'allow'|'block', reason?: string, additionalContext?: string}} */
+  const messages = results.map((r) => r.systemMessage).filter(Boolean);
+  /** @type {{decision: 'allow'|'block', reason?: string, additionalContext?: string, systemMessage?: string}} */
   const merged = { decision: blocks.length > 0 ? 'block' : 'allow' };
   if (blocks.length > 0) merged.reason = blocks.map((r) => r.reason ?? 'blocked').join('\n\n');
   if (contexts.length > 0) merged.additionalContext = contexts.join('\n\n');
+  if (messages.length > 0) merged.systemMessage = messages.join('\n');
   return merged;
 }
 
 /**
- * Build the Claude Code hook response. Stop supports only a block; PostToolUse also
- * accepts additionalContext. Returns null when there is nothing to say.
+ * Build the Claude Code hook response. A block is `{decision, reason}`; PostToolUse also accepts
+ * additionalContext. A `systemMessage` (top-level, shown to the user) rides along on any response,
+ * so a loop-guard give-up that allows is still seen. Returns null when there is nothing to say.
  * @param {string} hookType
  * @param {ReturnType<typeof mergeResults>} merged
  * @returns {object|null}
  */
 export function buildResponse(hookType, merged) {
-  if (merged.decision === 'block') return { decision: 'block', reason: merged.reason };
+  const message = merged.systemMessage ? { systemMessage: merged.systemMessage } : {};
+  if (merged.decision === 'block') return { decision: 'block', reason: merged.reason, ...message };
   if (hookType === 'PostToolUse' && merged.additionalContext) {
-    return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: merged.additionalContext } };
+    return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: merged.additionalContext }, ...message };
   }
-  return null;
+  return merged.systemMessage ? message : null;
 }
 
 /**
@@ -73,8 +90,11 @@ async function loadAdapter(a) {
  * @returns {Promise<HookOutcome>}
  */
 export async function runHook(hookType, payload, config = {}) {
+  const deadline = Date.now() + (config.deadlineMs ?? DEFAULT_DEADLINE_MS);
   const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
   const repo = repoName(cwd);
+  const projectDir = config.projectDir || cwd;
+  const stateDir = config.log ? dirname(config.log) : join(projectDir, '.bep');
   const handlers = { ...defaultHandlers, ...config.handlers };
   const log = (/** @type {object} */ entry) => {
     try {
@@ -88,7 +108,7 @@ export async function runHook(hookType, payload, config = {}) {
   const events = [];
   try {
     const adapters = [{ mapEvents: coreMapEvents }, ...(await Promise.all((config.adapters ?? []).map(loadAdapter)))];
-    for (const a of adapters) events.push(...a.mapEvents(hookType, payload));
+    for (const a of adapters) events.push(...a.mapEvents(hookType, payload, { exec: config.exec, projectDir }));
   } catch (err) {
     process.stderr.write(`bep: adapter error: ${err.message}\n`);
     log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `adapter error: ${err.message}` });
@@ -106,7 +126,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, getPieces });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, getPieces, deadline, jira: config.jira, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
@@ -118,6 +138,7 @@ export async function runHook(hookType, payload, config = {}) {
       decision: result.decision,
       durationMs: Math.round(performance.now() - started),
       ...(result.tokens !== undefined && { tokens: result.tokens }),
+      ...(result.costUsd !== undefined && { costUsd: result.costUsd }),
       ...(result.escalation !== undefined && { escalation: result.escalation }),
     });
     results.push(result);

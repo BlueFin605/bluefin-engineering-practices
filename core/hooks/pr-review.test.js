@@ -1,0 +1,263 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { defaultHandlers } from './handlers.js';
+import { runHook } from './run.js';
+
+const URL = 'https://github.com/acme/widgets/pull/42';
+const FILES = ['src/a.js', 'src/b.js'];
+const DIFF = 'diff --git a/src/a.js b/src/a.js\n+const x = 1;\n';
+const PASS = { ok: true, pass: true, findings: [{ severity: 'note', item: 'naming', message: 'ok' }], tokens: 900, costUsd: 0.02 };
+const FAIL = { ok: true, pass: false, findings: [
+  { severity: 'note', item: 'scope', message: 'a note' },
+  { severity: 'must-fix', item: 'secrets', message: 'key in a.js' },
+  { severity: 'should-fix', item: 'naming', message: 'rename x' },
+] };
+const FAILING_CHECK = `node -e "process.exit(1)"`;
+
+let root;
+let state;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'bep-pr-')).replace(/\\/g, '/');
+  state = join(root, '.bep');
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), '{}\n'); // path-scoped checks need a project dir
+  for (const f of FILES) writeFileSync(join(root, f), 'x\n');
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+/** gh mock. Records calls and the comment bodies; options make parts fail. */
+function mockGh({ files = FILES, diff = DIFF, failComment = false, failDiff = false } = {}) {
+  const calls = [];
+  const comments = [];
+  const exec = (file, args, opts) => {
+    calls.push({ file, args, cwd: opts.cwd });
+    if (args[1] === 'diff' && args.includes('--name-only')) return files.join('\n') + '\n';
+    if (args[1] === 'diff') {
+      if (failDiff) throw new Error('diff failed');
+      return diff;
+    }
+    if (args[1] === 'comment') {
+      if (failComment) throw new Error('HTTP 502');
+      comments.push({ pr: args[2], body: readFileSync(args[args.indexOf('--body-file') + 1], 'utf8') });
+      return '';
+    }
+    throw new Error(`unexpected gh ${args.join(' ')}`);
+  };
+  return { exec, calls, comments };
+}
+
+const reviewer = (result) => {
+  const seen = { calls: 0, input: undefined, opts: undefined };
+  const fn = async (input, opts) => {
+    seen.calls += 1;
+    seen.input = input;
+    seen.opts = opts;
+    return typeof result === 'function' ? result() : result;
+  };
+  return { fn, seen };
+};
+
+const piece = (id, extra = {}) => ({ id, events: ['pr.changed'], paths: [], check: undefined, body: `Rule ${id}.`, file: `${id}.md`, ...extra });
+const git = () => root;
+
+const prChanged = (gh, rv, { pieces = [], data = {}, ...extra } = {}) =>
+  defaultHandlers['pr.changed']({
+    event: 'pr.changed', data: { repoDir: root, pr: 42, url: URL, ...data }, payload: {}, cwd: root, stateDir: state,
+    getPieces: () => pieces, exec: gh.exec, review: rv.fn, git, ...extra,
+  });
+
+describe('pr.changed handler', () => {
+  it('blocks on failing task.closing checks and does not review', async () => {
+    const gh = mockGh();
+    const rv = reviewer(PASS);
+    const dodPiece = piece('unit-tests', { events: ['task.closing'], paths: ['**/*.js'], check: FAILING_CHECK });
+    const r = await prChanged(gh, rv, { pieces: [dodPiece] });
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('Check failed (unit-tests)');
+    expect(rv.seen.calls).toBe(0);
+    expect(gh.comments).toHaveLength(0);
+  });
+
+  it('blocks on a failing pr.changed piece check and does not review', async () => {
+    const gh = mockGh();
+    const rv = reviewer(PASS);
+    const r = await prChanged(gh, rv, { pieces: [piece('repo-protection', { check: FAILING_CHECK })] });
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('Check failed (repo-protection)');
+    expect(rv.seen.calls).toBe(0);
+    expect(gh.comments).toHaveLength(0);
+  });
+
+  it('reviews the diff with the checklist and text-only pieces, posts one comment and allows on pass', async () => {
+    const gh = mockGh();
+    const rv = reviewer(PASS);
+    const r = await prChanged(gh, rv, { pieces: [piece('public-private-boundary'), piece('unrelated-docs', { paths: ['docs/**'] })] });
+    expect(r.decision).toBe('allow');
+    expect(rv.seen.calls).toBe(1);
+    expect(rv.seen.input.kind).toBe('pull-request');
+    expect(rv.seen.input.artifacts[0].text).toBe(DIFF);
+    expect(rv.seen.input.checklist).toContain('# Code review checklist');
+    expect(rv.seen.input.checklist).toContain('## Practice: public-private-boundary');
+    expect(rv.seen.input.checklist).not.toContain('unrelated-docs');
+    expect(gh.comments).toHaveLength(1);
+    expect(gh.comments[0].pr).toBe('42');
+    expect(gh.comments[0].body).toContain('Code review of PR #42: PASS');
+    expect(r.tokens).toBe(900);
+  });
+
+  it('blocks on must-fix, posts one comment grouped by severity', async () => {
+    const gh = mockGh();
+    const r = await prChanged(gh, reviewer(FAIL));
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('key in a.js');
+    expect(gh.comments).toHaveLength(1);
+    const body = gh.comments[0].body;
+    expect(body).toContain('FAIL');
+    expect(body.indexOf('must-fix:')).toBeLessThan(body.indexOf('should-fix:'));
+    expect(body.indexOf('should-fix:')).toBeLessThan(body.indexOf('note:'));
+  });
+
+  it('skips the reviewer when the diff is unchanged since a passing review', async () => {
+    const gh = mockGh();
+    const rv = reviewer(PASS);
+    await prChanged(gh, rv);
+    const again = await prChanged(gh, rv);
+    expect(again.decision).toBe('allow');
+    expect(rv.seen.calls).toBe(1);
+    expect(gh.comments).toHaveLength(1);
+  });
+
+  it('re-blocks with the stored findings, no reviewer call and no new comment, when unchanged since a failing review', async () => {
+    const gh = mockGh();
+    const rv = reviewer(FAIL);
+    await prChanged(gh, rv);
+    const again = await prChanged(gh, rv);
+    expect(again.decision).toBe('block');
+    expect(again.reason).toContain('key in a.js');
+    expect(again.reason).toContain('unchanged since the last review');
+    expect(rv.seen.calls).toBe(1);
+    expect(gh.comments).toHaveLength(1);
+  });
+
+  it('reviews again when the diff changes', async () => {
+    const rv = reviewer(PASS);
+    await prChanged(mockGh(), rv);
+    await prChanged(mockGh({ diff: DIFF + '+more\n' }), rv);
+    expect(rv.seen.calls).toBe(2);
+  });
+
+  it('treats a comment failure as an escalation, not a block', async () => {
+    const gh = mockGh({ failComment: true });
+    const r = await prChanged(gh, reviewer(PASS));
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('could not post the PR #42 review comment');
+  });
+
+  it('blocks when the reviewer is unavailable, then retries it next time', async () => {
+    const gh = mockGh();
+    const down = reviewer({ ok: false, reason: 'timed out after 100s' });
+    const r = await prChanged(gh, down);
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('reviewer unavailable: timed out after 100s');
+    expect(gh.comments).toHaveLength(0);
+    const up = reviewer(PASS);
+    expect((await prChanged(gh, up)).decision).toBe('allow');
+    expect(up.seen.calls).toBe(1);
+  });
+
+  it('loop guard: blocks 3 identical times per PR and diff, allows the 4th with a systemMessage', async () => {
+    const rv = reviewer({ ok: false, reason: 'down' });
+    for (let i = 0; i < 3; i += 1) expect((await prChanged(mockGh(), rv)).decision).toBe('block');
+    const r = await prChanged(mockGh(), rv);
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('still blocked after 3 identical attempts');
+    expect(r.systemMessage).toContain('stop and ask the human owner');
+  });
+
+  it('loop guard: a new diff starts the count again', async () => {
+    const rv = reviewer({ ok: false, reason: 'down' });
+    for (let i = 0; i < 3; i += 1) await prChanged(mockGh(), rv);
+    expect((await prChanged(mockGh({ diff: DIFF + '+more\n' }), rv)).decision).toBe('block');
+  });
+
+  it('loop guard also covers failing pull request checks', async () => {
+    const pieces = [piece('repo-protection', { check: FAILING_CHECK })];
+    for (let i = 0; i < 3; i += 1) expect((await prChanged(mockGh(), reviewer(PASS), { pieces })).decision).toBe('block');
+    const r = await prChanged(mockGh(), reviewer(PASS), { pieces });
+    expect(r.decision).toBe('allow');
+    expect(r.systemMessage).toContain('PR #42 still blocked');
+  });
+
+  it('defers the review, without blocking or caching, when the hook deadline is near', async () => {
+    const rv = reviewer(PASS);
+    const r = await prChanged(mockGh(), rv, { deadline: Date.now() + 1000 });
+    expect(r.decision).toBe('allow');
+    expect(r.systemMessage).toContain('review deferred');
+    expect(rv.seen.calls).toBe(0);
+    expect((await prChanged(mockGh(), rv)).decision).toBe('allow');
+    expect(rv.seen.calls).toBe(1);
+  });
+
+  it('caps the reviewer timeout at the time left', async () => {
+    const rv = reviewer(PASS);
+    await prChanged(mockGh(), rv, { deadline: Date.now() + 60000 });
+    expect(rv.seen.opts.timeoutMs).toBeLessThanOrEqual(55000);
+  });
+
+  it('truncates a large diff to the limit and says so', async () => {
+    const gh = mockGh({ diff: 'x'.repeat(500) });
+    const rv = reviewer(PASS);
+    await prChanged(gh, rv, { prDiffLimit: 100 });
+    expect(rv.seen.input.artifacts[0].text).toHaveLength(100);
+    expect(rv.seen.input.artifacts[0].name).toContain('truncated');
+    expect(gh.comments[0].body).toContain('Diff truncated');
+  });
+
+  it('allows with an escalation when gh cannot list the PR files', async () => {
+    const gh = { ...mockGh(), exec: () => { throw new Error('gh: auth'); } };
+    const r = await prChanged(gh, reviewer(PASS));
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('cannot list changed files');
+  });
+
+  it('caches the Definition-of-Done checks across runs (dod-pr.json)', async () => {
+    const rv = reviewer(PASS);
+    const dodPiece = piece('unit-tests', { events: ['task.closing'], paths: ['**/*.js'], check: `node -e "process.exit(0)"` });
+    const first = await prChanged(mockGh(), rv, { pieces: [dodPiece] });
+    expect(first.checks.some((c) => c.name === 'unit-tests')).toBe(true);
+    const second = await prChanged(mockGh({ diff: DIFF + '+more\n' }), rv, { pieces: [dodPiece] });
+    expect(second.checks.some((c) => c.skipped === 'unchanged since last passing run')).toBe(true);
+  });
+});
+
+describe('pr.changed through runHook', () => {
+  it('maps a PostToolUse gh pr create to pr.changed, reviews it, and returns a block decision the model sees', async () => {
+    const gh = mockGh();
+    const out = await runHook('PostToolUse', {
+      cwd: root, tool_name: 'Bash', tool_input: { command: 'gh pr create --fill' }, tool_response: { stdout: URL },
+    }, { exec: gh.exec, review: reviewer(FAIL).fn, log: join(state, 'events.jsonl') });
+    expect(out.output).toMatchObject({ decision: 'block' });
+    expect(out.output.reason).toContain('key in a.js');
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('gives up on the 4th identical push with the core adapter\'s real event shape, showing a systemMessage', async () => {
+    const push = { cwd: root, tool_name: 'Bash', tool_input: { command: 'git push' }, tool_response: { stdout: '' } };
+    const gh = mockGh();
+    const exec = (file, args, opts) => (args[1] === 'view'
+      ? JSON.stringify({ number: 42, url: URL, state: 'OPEN' })
+      : gh.exec(file, args, opts));
+    const config = { exec, review: reviewer(FAIL).fn, log: join(state, 'events.jsonl') };
+    for (let i = 0; i < 3; i += 1) expect((await runHook('PostToolUse', push, config)).output).toMatchObject({ decision: 'block' });
+    const out = await runHook('PostToolUse', push, config);
+    expect(out.output.decision).toBeUndefined();
+    expect(out.output.systemMessage).toContain('PR #42 still blocked after 3 identical attempts');
+  });
+
+  it('returns no output for an ordinary Bash command', async () => {
+    const out = await runHook('PostToolUse', { cwd: root, tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: { stdout: '' } }, { exec: () => { throw new Error('no'); } });
+    expect(out.output).toBeNull();
+  });
+});

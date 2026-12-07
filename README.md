@@ -1,3 +1,148 @@
 # bluefin-engineering-practices
 
-AI-focused engineering practices, plus the hooks and adapters that load and enforce them.
+AI-focused engineering practices, plus the hooks and adapters that load and enforce them. A *practice* is a small markdown file (guidance for the agent, optionally with a shell check). Claude Code hooks turn what the agent is doing into neutral events, pick the practices that apply, inject their guidance, run their checks, and block the agent from finishing while they fail.
+
+## What you get
+
+- **Definition-of-Done gate.** On `Stop`, changed files select the matching practices, their checks run, and the agent cannot end its turn while one fails. A branch rule blocks commits on `master`/`main` that are not on origin.
+- **Work-breakdown practice.** The agent writes a machine-readable `plan.yaml` (epic, stories, tasks). The format is validated, synced to Jira, and reviewed by an LLM reviewer.
+- **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run and the diff is reviewed against a checklist; the verdict is posted as one PR comment.
+- **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report.
+
+## Requirements
+
+- Node.js 20 or later.
+- `git`; `gh` for the pull-request features.
+- `claude` on the PATH (or `CLAUDE_BIN`) for the reviewer.
+
+## Install
+
+```sh
+git clone <this repo> bluefin-engineering-practices
+cd bluefin-engineering-practices
+npm ci
+```
+
+Register the two entry scripts as Claude Code hooks in the project's `.claude/settings.json`. Use `$CLAUDE_PROJECT_DIR` so the paths work from any subdirectory. This example assumes the repo is checked out inside your project at `bluefin-engineering-practices/`; adjust the paths if not.
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/core/hooks/stop.js\" --pack \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/practices\" --log \"$CLAUDE_PROJECT_DIR/.bep/events.jsonl\"",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/core/hooks/post-tool-use.js\" --pack \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/practices\" --log \"$CLAUDE_PROJECT_DIR/.bep/events.jsonl\"",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Keep the hook `timeout` (seconds) above `deadlineMs` (see Config), so the hook stops its own work before Claude Code would kill it.
+
+## Config
+
+Options go on the command line, or in a JSON file named by the `BEP_CONFIG` environment variable. Command-line values win. Relative paths resolve against the hook's working directory.
+
+| Option | `BEP_CONFIG` key | Meaning |
+|---|---|---|
+| `--pack <dir>` | `pack` | Directory of practice pieces to load. Repeatable, or a comma list. |
+| `--profile <dir>` | `profile` | Directory of project-specific pieces, loaded after the packs. Repeatable, or a comma list. |
+| `--log <file>` | `log` | JSONL event log. Hook state files live beside it; without it, state goes in `<project dir>/.bep`. |
+| `--adapter <module>` | `adapter` | Adapter module to load after the built-in one (see below). Repeatable. |
+| `--jira-config <file>` | `jira` | JSON file holding the Jira block, or put a `jira` object straight in `BEP_CONFIG`. |
+| `--jira-config-path <dotted.path>` | | Where the Jira block sits in that file. Default `practices.jira`. |
+| | `humanOwner` | How plan tickets name the human owner. Default `human owner`. |
+| | `escalateTo` | Who the agent is told to ask after repeated gate failures. Default: the human owner. |
+| | `checkTimeoutMs` | Timeout per check. Default 120000. |
+| | `reviewTimeoutMs` | Timeout for one review. Default 100000. |
+| | `deadlineMs` | Total time one hook run may spend. Default 270000. |
+| | `prDiffLimit` | Characters of PR diff sent to the reviewer. Default 200000. |
+
+The Jira block has two string fields:
+
+```json
+{ "site": "https://your-site.atlassian.net", "credential": "my-jira-credential" }
+```
+
+`CLAUDE_PROJECT_DIR` (set by Claude Code) anchors state files and relative event paths, so a `cd` in the session does not move them.
+
+### Jira credentials
+
+Looked up in this order: the environment variables `JIRA_EMAIL` and `JIRA_API_TOKEN`; then, on Windows, a generic entry in Credential Manager named by the block's `credential` field (store it with `cmdkey /generic:<name> /user:<email> /pass`). Secrets are never logged. If neither is found, Jira steps are skipped with an escalation; they never block.
+
+## Piece format
+
+A piece is a markdown file with YAML frontmatter. The body is the guidance injected into the agent's context.
+
+```markdown
+---
+id: lint
+events: [task.closing]
+paths: ["**/*.{ts,js}"]
+check: npm run lint
+---
+Changed code passes the project's linter before work is called done.
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Unique id. |
+| `events` | yes | Events the piece applies to. |
+| `paths` | no | Globs matched against changed files. Omitted means the piece applies whatever changed. |
+| `check` | no | Shell command. Exit code 0 passes. Run in the nearest directory holding a `package.json` or `*.csproj`. |
+
+A piece with no `check` is guidance only. For `pr.changed`, text-only pieces become items in the reviewer's checklist.
+
+## Events
+
+| Event | Meaning |
+|---|---|
+| `plan.drafted` | A work plan was written or changed; its format check, sync and review follow. |
+| `plan.approved` | A human approved the plan; its tickets move to `Ready`. |
+| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs. |
+| `pr.changed` | A pull request was opened or its branch was pushed; checks and review re-run. |
+
+The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
+
+## Failure behavior
+
+- **Infrastructure fails open.** A crash, unreadable config, adapter error, handler error, missing Jira credential, `gh` failure or git failure is logged as an escalation and the agent is allowed to continue. The hook always exits 0.
+- **The reviewer fails closed.** If the reviewer times out, cannot start, or returns something unusable, the work is blocked rather than passed. The review is retried on the next attempt.
+- **Loop guards.** After 3 identical blocks while Claude Code reports `stop_hook_active`, the hook allows the stop and tells the agent to stop and ask the human owner, so a stuck agent cannot loop forever.
+- **Deadline.** One run has a total budget (`deadlineMs`). Checks and reviews are not started with too little time left, and each is capped to the time remaining. Work cut short is reported to the user, not treated as a failure.
+
+## Scripts
+
+| Command | Runs |
+|---|---|
+| `npm test` | Unit tests (vitest). |
+| `npm run lint` | ESLint. |
+| `npm run test:jira` | Integration tests against a live Jira site. Needs credentials. |
+| `npm run test:reviewer` | Reviewer tests that call a real `claude -p`. Uses tokens. |
+| `node core/log-summary.js --log <file> [--since <ISO date>]` | Markdown report over the event log: events, blocks, escalations, durations, tokens and cost. |
+
+## Practices included
+
+`practices/definition-of-done` (branch rule, protected default branch, lint, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
+
+## License
+
+MIT.

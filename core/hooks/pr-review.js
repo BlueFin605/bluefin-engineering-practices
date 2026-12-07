@@ -1,0 +1,241 @@
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runChecks } from '../gates/index.js';
+import { renderContext, selectPieces } from '../loader/index.js';
+import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
+import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
+import { defaultExec } from './core-adapter.js';
+import { defaultGit, runDod } from './dod.js';
+import { DEFAULT_CHECK_TIMEOUT_MS, MIN_REVIEW_MS, remaining } from './limits.js';
+
+// pr.changed: re-run the Definition-of-Done checks for the PR's files, run the pr.changed pieces
+// that carry a check, then have the reviewer read the PR diff against the code-review checklist
+// plus the text-only pieces. One comment is posted per review run; a must-fix blocks.
+
+const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'practices', 'definition-of-done', 'code-review-checklist.md');
+
+/** Default cap on the diff text sent to the reviewer, in characters. */
+export const DEFAULT_PR_DIFF_LIMIT = 200_000;
+/** Identical consecutive blocks (same PR, same diff) after which the next one is allowed with an escalation. */
+const MAX_PR_BLOCKS = 3;
+const SEVERITIES = ['must-fix', 'should-fix', 'note'];
+
+/**
+ * @typedef {import('./handlers.js').HandlerContext} HandlerContext
+ * @typedef {import('./handlers.js').HandlerResult} HandlerResult
+ * @typedef {{hash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], signature?: string, blocks?: number}} PrState
+ */
+
+/** @param {HandlerContext} ctx */
+const stateFile = (ctx) => join(stateDirOf(ctx), 'pr-reviews.json');
+
+/** @param {HandlerContext} ctx @returns {Record<string, PrState>} */
+function loadState(ctx) {
+  const raw = readJson(stateFile(ctx), {});
+  return raw?.reviews && typeof raw.reviews === 'object' && !Array.isArray(raw.reviews) ? raw.reviews : {};
+}
+
+/** @param {HandlerContext} ctx @param {Record<string, PrState>} reviews */
+function saveState(ctx, reviews) {
+  writeJsonAtomic(stateFile(ctx), { reviews });
+}
+
+/**
+ * Markdown findings grouped by severity.
+ * @param {number} pr @param {import('../reviewer.js').Finding[]} findings @param {boolean} pass @param {string} [note]
+ * @returns {string}
+ */
+export function formatPrFindings(pr, findings, pass, note) {
+  const lines = [`Code review of PR #${pr}: ${pass ? 'PASS' : 'FAIL'}`];
+  for (const severity of SEVERITIES) {
+    const group = findings.filter((f) => f.severity === severity);
+    if (group.length === 0) continue;
+    lines.push('', `${severity}:`, ...group.map((f) => `- [${f.item}] ${f.message}`));
+  }
+  if (findings.length === 0) lines.push('', 'No findings.');
+  if (note) lines.push('', note);
+  return lines.join('\n');
+}
+
+/** @param {unknown} err */
+const msg = (err) => (err instanceof Error ? err.message : String(err));
+
+/**
+ * pr.changed handler. Fails open (allow plus escalation) on `gh`/git problems it cannot work
+ * around, and fails closed (block) when the reviewer is unavailable.
+ * @param {HandlerContext} ctx
+ * @returns {Promise<HandlerResult>}
+ */
+export async function prChanged(ctx) {
+  const { repoDir, pr, url } = ctx.data;
+  if (typeof repoDir !== 'string' || !Number.isInteger(pr)) {
+    return { decision: 'allow', escalation: 'pr.changed needs data.repoDir and data.pr' };
+  }
+  const exec = ctx.exec ?? defaultExec;
+  const gh = (/** @type {string[]} */ args) => exec('gh', args, { cwd: repoDir });
+  const key = typeof url === 'string' && url ? url : `${repoDir}#${pr}`;
+  const label = `PR #${pr}`;
+  const askOwner = ctx.escalateTo ?? 'ask the human owner';
+
+  /** @type {string[]} */
+  let files;
+  try {
+    files = gh(['pr', 'diff', String(pr), '--name-only']).split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
+  } catch (err) {
+    return { decision: 'allow', escalation: `${label} review skipped: cannot list changed files (${msg(err)})` };
+  }
+  if (files.length === 0) return { decision: 'allow' };
+
+  /** @type {unknown[]} */
+  const checks = [];
+  /** @type {string[]} */
+  const escalations = [];
+  /** @type {string[]} */
+  const messages = [];
+  const finish = (/** @type {HandlerResult} */ r) => ({
+    ...r,
+    checks,
+    ...(escalations.length > 0 && { escalation: escalations.join('; ') }),
+    ...(messages.length > 0 && { systemMessage: messages.join('\n') }),
+  });
+
+  // The diff identifies the PR head for the review cache and the loop guard.
+  /** @type {string|undefined} */
+  let fullDiff;
+  /** @type {string|undefined} */
+  let diffError;
+  try {
+    fullDiff = gh(['pr', 'diff', String(pr)]);
+  } catch (err) {
+    diffError = msg(err);
+  }
+  const hash = createHash('sha256').update(fullDiff ?? files.join('\n')).digest('hex');
+
+  const reviews = loadState(ctx);
+  const prior = reviews[key] ?? {};
+
+  /**
+   * Block, or allow with an escalation once the same block (same PR, same content) has been
+   * given MAX_PR_BLOCKS times in a row. pr.changed has no stop_hook_active, so identical blocks
+   * are counted here per PR and diff hash.
+   * @param {string} reason @param {string} signature @param {PrState} next @param {object} [extra]
+   * @returns {HandlerResult}
+   */
+  const block = (reason, signature, next, extra = {}) => {
+    const before = prior.signature === signature ? (prior.blocks ?? 0) : 0;
+    if (before >= MAX_PR_BLOCKS) {
+      reviews[key] = { ...next, signature: undefined, blocks: 0 };
+      saveState(ctx, reviews);
+      const why = `${label} still blocked after ${MAX_PR_BLOCKS} identical attempts — stop and ${askOwner}`;
+      escalations.push(why);
+      messages.push(why);
+      return finish({ decision: 'allow', ...extra });
+    }
+    reviews[key] = { ...next, signature, blocks: before + 1 };
+    saveState(ctx, reviews);
+    return finish({ decision: 'block', reason, ...extra });
+  };
+
+  // 1. The task.closing checks, cached by the content of the PR's files (own loop guard).
+  const dod = await runDod(ctx, { stateFile: 'dod-pr.json', repo: { dir: repoDir, files } });
+  checks.push(...(dod.checks ?? []));
+  if (dod.escalation) escalations.push(dod.escalation);
+  if (dod.systemMessage) messages.push(dod.systemMessage);
+  if (dod.decision === 'block') return finish({ decision: 'block', reason: `${label}: ${dod.reason}` });
+
+  // 2. pr.changed pieces: those with a check run now; the rest become checklist items.
+  const pieces = selectPieces(ctx.getPieces(), { event: 'pr.changed', changedFiles: files });
+  const checked = pieces.filter((p) => p.check);
+  if (checked.length > 0) {
+    try {
+      const root = resolve((ctx.git ?? defaultGit)(['rev-parse', '--show-toplevel'], repoDir).trim());
+      const gate = await runChecks(checked, files, { root, timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline });
+      for (const r of gate.results) checks.push({ name: r.pieceId, command: r.command, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut });
+      if (gate.skipped.length > 0) {
+        const why = `${label} checks not run before the hook deadline: ${gate.skipped.map((s) => s.pieceId).join(', ')}`;
+        escalations.push(why);
+        messages.push(why);
+      }
+      if (gate.decision === 'block') {
+        const failed = gate.results.filter((r) => r.exitCode !== 0).map((r) => r.pieceId).sort().join(',');
+        return block(`${label}: pull request checks failed:\n\n${gate.reason}\n\nFix these and push again.`, `checks:${failed}:${hash}`, prior);
+      }
+    } catch (err) {
+      escalations.push(`${label} checks skipped: ${msg(err)}`);
+    }
+  }
+
+  // 3. The reviewer, on the diff.
+  if (fullDiff === undefined) {
+    escalations.push(`${label} review skipped: cannot read the diff (${diffError})`);
+    return finish({ decision: 'allow' });
+  }
+  const limit = ctx.prDiffLimit ?? DEFAULT_PR_DIFF_LIMIT;
+  const truncated = fullDiff.length > limit;
+  const diff = truncated ? fullDiff.slice(0, limit) : fullDiff;
+  const note = truncated ? `Diff truncated: reviewed the first ${limit} of ${fullDiff.length} characters.` : undefined;
+
+  if (prior.hash === hash && prior.pass) {
+    checks.push({ name: 'pr-review', skipped: 'unchanged since last passing review' });
+    return finish({ decision: 'allow' });
+  }
+  if (prior.hash === hash && prior.pass === false && Array.isArray(prior.findings)) {
+    checks.push({ name: 'pr-review', ok: false, skipped: 'unchanged since last failing review' });
+    const text = formatPrFindings(pr, prior.findings, false, note);
+    const mustFix = prior.findings.filter((f) => f.severity === 'must-fix');
+    return block(`${label} review (unchanged since the last review) found must-fix problems:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix them and push again.\n\n${text}`, hash, prior);
+  }
+
+  const left = remaining(ctx);
+  if (left < MIN_REVIEW_MS) {
+    const why = `${label} review deferred: the hook deadline was reached; push again to review it`;
+    escalations.push(why);
+    messages.push(why);
+    return finish({ decision: 'allow' });
+  }
+
+  let checklist = readFileSync(CHECKLIST_FILE, 'utf8');
+  const textual = pieces.filter((p) => !p.check && p.body);
+  if (textual.length > 0) checklist += `\n\n# Additional checklist items\n\n${renderContext(textual)}`;
+  const reviewer = ctx.review ?? claudeReview;
+  const result = await reviewer(
+    { kind: 'pull-request', checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
+    { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000) },
+  );
+  if (!result.ok) {
+    checks.push({ name: 'pr-review', ok: false, error: result.reason });
+    return block(`reviewer unavailable: ${result.reason}\n\nPush again to retry the ${label} review.`, `unavailable:${hash}`, prior);
+  }
+
+  const mustFix = result.findings.filter((f) => f.severity === 'must-fix');
+  const pass = mustFix.length === 0;
+  checks.push({ name: 'pr-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length });
+  const text = formatPrFindings(pr, result.findings, pass, note);
+  /** @type {{tokens?: number, costUsd?: number}} */
+  const spend = {};
+  if (result.tokens) spend.tokens = result.tokens;
+  if (result.costUsd) spend.costUsd = result.costUsd;
+
+  // One comment per review run. A comment failure is an escalation, never a block.
+  const dir = mkdtempSync(join(tmpdir(), 'bep-pr-'));
+  try {
+    const file = join(dir, 'comment.md');
+    writeFileSync(file, text + '\n');
+    gh(['pr', 'comment', String(pr), '--body-file', file]);
+  } catch (err) {
+    escalations.push(`could not post the ${label} review comment: ${msg(err)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const next = { hash, pass, findings: result.findings };
+  if (!pass) {
+    return block(`${label} review found must-fix problems:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix them and push again.\n\n${text}`, hash, next, spend);
+  }
+  reviews[key] = { ...next, signature: undefined, blocks: 0 };
+  saveState(ctx, reviews);
+  return finish({ decision: 'allow', additionalContext: text, ...spend });
+}

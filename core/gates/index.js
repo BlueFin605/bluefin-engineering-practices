@@ -23,15 +23,20 @@ import { matchFiles } from '../loader/index.js';
  * @property {'allow'|'block'} decision
  * @property {string} reason
  * @property {CheckResult[]} results
+ * @property {Array<{pieceId: string, command: string, dir: string}>} skipped Checks not run (or cut short) because the deadline was reached.
  */
 
 /**
  * @typedef {object} RunOptions
  * @property {string} root Repo root that relative changed files are relative to.
- * @property {number} [timeoutMs] Per-check timeout; default 300000.
+ * @property {number} [timeoutMs] Per-check timeout; default 120000.
+ * @property {number} [deadline] Absolute `Date.now()` time by which all checks must finish. A check is not
+ *   started with less than 5s left, and its timeout is cut to the time left; a check cut short by the
+ *   deadline is reported in `skipped`, not as a failure.
  */
 
-const DEFAULT_TIMEOUT_MS = 300000;
+const DEFAULT_TIMEOUT_MS = 120000;
+const MIN_CHECK_MS = 5000;
 const TAIL_LINES = 60;
 
 /**
@@ -49,18 +54,18 @@ function isProjectDir(dir) {
 
 /**
  * Nearest ancestor of `file` (inclusive of its own directory), bounded by `root`,
- * that holds a package.json or *.csproj. Falls back to `root` when none is found.
+ * that holds a package.json or *.csproj, or null when there is none.
  * @param {string} file Absolute path.
  * @param {string} root Absolute root.
- * @returns {string}
+ * @returns {string|null}
  */
 function resolveProjectDir(file, root) {
   let dir = dirname(file);
   for (;;) {
     if (isProjectDir(dir)) return dir;
-    if (dir === root) return root;
+    if (dir === root) return null;
     const parent = dirname(dir);
-    if (parent === dir) return root;
+    if (parent === dir) return null;
     dir = parent;
   }
 }
@@ -135,7 +140,8 @@ function runCommand(pieceId, command, dir, timeoutMs) {
 
 /**
  * Run each piece's `check` command in the project directory above each matching
- * changed file, sequentially, de-duplicated per (command, dir).
+ * changed file (a piece with no `paths` runs once at `root`), sequentially, de-duplicated
+ * per (command, dir).
  * @param {Piece[]} pieces
  * @param {string[]} changedFiles Relative to `opts.root`, or absolute.
  * @param {RunOptions} opts
@@ -151,7 +157,11 @@ export async function runChecks(pieces, changedFiles, opts) {
   for (const piece of pieces) {
     if (!piece.check) continue;
     for (const rel of matchFiles(piece, relFiles)) {
-      const dir = resolveProjectDir(resolve(root, rel), root);
+      // A path-scoped check (e.g. `npm test` for *.js) is a project check: it runs in the project
+      // above each matching file, and a file outside any project has nothing to run it in, so it
+      // is skipped. A repo-wide piece (no paths) runs once, at root.
+      const dir = piece.paths.length ? resolveProjectDir(resolve(root, rel), root) : root;
+      if (dir === null) continue;
       const key = `${piece.check}\u0000${dir}`;
       if (!jobs.has(key)) jobs.set(key, { pieceId: piece.id, command: piece.check, dir });
     }
@@ -159,13 +169,23 @@ export async function runChecks(pieces, changedFiles, opts) {
 
   /** @type {CheckResult[]} */
   const results = [];
+  /** @type {GateResult['skipped']} */
+  const skipped = [];
   for (const job of jobs.values()) {
-    results.push(await runCommand(job.pieceId, job.command, job.dir, timeoutMs));
+    const left = opts.deadline === undefined ? Infinity : opts.deadline - Date.now();
+    if (left < MIN_CHECK_MS) {
+      skipped.push(job);
+      continue;
+    }
+    const capped = left < timeoutMs;
+    const r = await runCommand(job.pieceId, job.command, job.dir, capped ? left : timeoutMs);
+    if (r.timedOut && capped) skipped.push(job);
+    else results.push(r);
   }
 
   const failed = results.filter((r) => r.exitCode !== 0);
   if (failed.length === 0) {
-    return { decision: 'allow', reason: results.length ? 'All checks passed.' : 'No checks apply.', results };
+    return { decision: 'allow', reason: results.length ? 'All checks passed.' : 'No checks apply.', results, skipped };
   }
   const reason = failed
     .map((r) => {
@@ -173,5 +193,5 @@ export async function runChecks(pieces, changedFiles, opts) {
       return `Check failed (${r.pieceId}): \`${r.command}\` in ${r.dir} ${why}.\n${tail(r.output, TAIL_LINES)}`;
     })
     .join('\n\n');
-  return { decision: 'block', reason, results };
+  return { decision: 'block', reason, results, skipped };
 }

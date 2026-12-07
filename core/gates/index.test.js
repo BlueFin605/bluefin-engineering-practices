@@ -46,6 +46,23 @@ describe('runChecks', () => {
     expect(r.reason).toContain('boom');
   });
 
+  it('reports checks it had no time to start as skipped, not failed', async () => {
+    write('package.json');
+    const r = await runChecks([piece({ check: 'node -e "process.exit(1)"' })], ['a.js'], { root, deadline: Date.now() + 1000 });
+    expect(r.decision).toBe('allow');
+    expect(r.results).toEqual([]);
+    expect(r.skipped).toMatchObject([{ pieceId: 'p', command: 'node -e "process.exit(1)"' }]);
+  });
+
+  it('cuts a check short at the deadline and reports it as skipped', async () => {
+    write('package.json');
+    const started = Date.now();
+    const r = await runChecks([piece({ check: 'node -e "setTimeout(()=>{},60000)"' })], ['a.js'], { root, timeoutMs: 60000, deadline: Date.now() + 6000 });
+    expect(Date.now() - started).toBeLessThan(20000);
+    expect(r.decision).toBe('allow');
+    expect(r.skipped).toHaveLength(1);
+  }, 30000);
+
   it('kills and blocks on timeout', async () => {
     write('package.json');
     const r = await runChecks([piece({ check: 'node -e "setTimeout(()=>{},60000)"' })], ['a.js'], { root, timeoutMs: 400 });
@@ -59,21 +76,36 @@ describe('runChecks', () => {
     write('apps/web/package.json');
     write('apps/web/src/deep/a.js', '');
     write('other/b.js', '');
-    const r = await runChecks([piece({ check: 'node -e "0"' })], [join(root, 'apps/web/src/deep/a.js'), 'other/b.js'], { root });
+    const r = await runChecks([piece({ check: 'node -e "0"', paths: ['**/*'] })], [join(root, 'apps/web/src/deep/a.js'), 'other/b.js'], { root });
     expect(r.results.map((x) => x.dir).sort()).toEqual([root, join(root, 'apps/web')].sort());
   });
 
   it('resolves a directory containing a csproj', async () => {
     write('svc/Svc.csproj', '<Project/>');
     write('svc/Code/x.cs', '');
-    const r = await runChecks([piece({ check: 'node -e "0"' })], ['svc/Code/x.cs'], { root });
+    const r = await runChecks([piece({ check: 'node -e "0"', paths: ['**/*.cs'] })], ['svc/Code/x.cs'], { root });
     expect(r.results[0].dir).toBe(join(root, 'svc'));
+  });
+
+  it('runs a repo-wide piece (no paths) once at root, whatever packages the files are in', async () => {
+    write('package.json');
+    write('apps/web/package.json');
+    write('apps/api/package.json');
+    const r = await runChecks([piece({ check: 'node -e "0"' })], ['apps/web/a.js', 'apps/api/b.js', 'c.md'], { root });
+    expect(r.results.map((x) => x.dir)).toEqual([root]);
   });
 
   it('stays within root when no project file exists', async () => {
     write('x/a.js', '');
     const r = await runChecks([piece({ check: 'node -e "0"' })], ['x/a.js'], { root });
     expect(r.results[0].dir).toBe(root);
+  });
+
+  it('skips a path-scoped check for a file outside any project', async () => {
+    write('scripts/tool.js', '');
+    const r = await runChecks([piece({ check: 'node -e "process.exit(1)"', paths: ['**/*.js'] })], ['scripts/tool.js'], { root });
+    expect(r.results).toEqual([]);
+    expect(r.decision).toBe('allow');
   });
 
   it('filters changed files by piece paths', async () => {

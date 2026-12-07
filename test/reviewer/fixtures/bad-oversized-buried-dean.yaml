@@ -1,0 +1,17 @@
+project: DEMO
+initiative: init-csv-export
+spec: spec.md
+epic:
+  title: CSV export of widgets
+  description: Users can download all widgets as a CSV file from the API and the UI.
+stories:
+  - title: Everything
+    scope: The whole feature, end to end, in one go.
+    tasks:
+      - title: Build, document, release and verify the whole export feature
+        description: Implement the export endpoint, the UI button, the README and API docs, and migrate the widgets table to add an exported_at column. Then merge the branch to main, deploy it to production using the deploy workflow, create the production API credentials in the cloud console, and manually check in the live app that the download opens in a spreadsheet.
+        files: [src/widgets/export.ts, src/ui/widget-list.tsx, src/db/migrations, src/auth, src/billing, src/reports, README.md, infra/stack.ts]
+        acceptance:
+          - npm test passes
+          - Feature is live in production and verified
+        owner: claude

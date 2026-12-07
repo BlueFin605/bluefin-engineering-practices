@@ -7,13 +7,61 @@ import { resolve } from 'node:path';
  * @property {string[]} profiles Absolute profile directories.
  * @property {string|undefined} log Absolute JSONL log file.
  * @property {string[]} adapters Absolute adapter module paths.
+ * @property {{site: string, credential: string}|undefined} jira Jira site and credential name, when configured.
+ * @property {string|undefined} escalateTo Who a Definition-of-Done escalation tells the agent to ask (BEP_CONFIG `escalateTo`).
+ * @property {number|undefined} prDiffLimit Characters of PR diff sent to the reviewer (BEP_CONFIG `prDiffLimit`; default 200000).
+ * @property {number|undefined} checkTimeoutMs Per-check timeout (BEP_CONFIG `checkTimeoutMs`; default 120000).
+ * @property {number|undefined} reviewTimeoutMs Reviewer timeout (BEP_CONFIG `reviewTimeoutMs`; default 100000).
+ * @property {number|undefined} deadlineMs Total time one hook run may spend (BEP_CONFIG `deadlineMs`; default 270000).
+ *   Keep it below the hook `timeout` in the Claude Code settings.
+ * @property {string|undefined} projectDir Claude Code project directory (env CLAUDE_PROJECT_DIR), when set.
+ * @property {string|undefined} humanOwner How plan tickets name the human owner (BEP_CONFIG `humanOwner`; default "human owner").
  */
+
+/**
+ * A positive integer BEP_CONFIG value, else undefined (the default applies).
+ * @param {Record<string, unknown>} file @param {string} key @returns {number|undefined}
+ */
+const positiveInt = (file, key) => {
+  const v = file[key];
+  return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : undefined;
+};
 
 /** @param {string} v */
 const list = (v) => v.split(',').map((s) => s.trim()).filter(Boolean);
 
 /**
- * Parse `--pack`, `--profile`, `--log`, `--adapter` (repeatable; pack/profile/adapter also
+ * Resolve the optional Jira block: from `--jira-config <file>` (+ `--jira-config-path`, default
+ * `practices.jira`), else a `jira` object in the BEP_CONFIG file.
+ * @param {Record<string, string[]>} cli
+ * @param {Record<string, any>} file
+ * @param {string} cwd
+ * @returns {{site: string, credential: string}|undefined}
+ */
+function resolveJira(cli, file, cwd) {
+  /** @type {any} */
+  let block = file.jira;
+  const cfgPath = cli['jira-config']?.slice(-1)[0];
+  if (cfgPath) {
+    const path = resolve(cwd, cfgPath);
+    let cfg;
+    try {
+      cfg = JSON.parse(readFileSync(path, 'utf8'));
+    } catch (err) {
+      throw new Error(`cannot read jira config ${path}: ${err.message}`, { cause: err });
+    }
+    const dotted = cli['jira-config-path']?.slice(-1)[0] ?? 'practices.jira';
+    block = dotted.split('.').reduce((o, k) => o?.[k], cfg);
+  }
+  if (block === undefined || block === null) return undefined;
+  if (typeof block.site !== 'string' || !block.site || typeof block.credential !== 'string' || !block.credential) {
+    throw new Error('jira config needs string "site" and "credential"');
+  }
+  return { site: block.site, credential: block.credential };
+}
+
+/**
+ * Parse `--pack`, `--profile`, `--log`, `--adapter`, `--jira-config`, `--jira-config-path` (repeatable; pack/profile/adapter also
  * accept comma lists). A JSON file named by `env.BEP_CONFIG` supplies the same keys
  * (`pack`, `profile`, `log`, `adapter`; string or array); CLI args win. Relative paths
  * resolve against `cwd`. Throws on a bad option or unreadable config file.
@@ -26,11 +74,11 @@ export function parseConfig(argv, env, cwd) {
   /** @type {Record<string, string[]>} */
   const cli = {};
   for (let i = 0; i < argv.length; i += 1) {
-    const m = /^--(pack|profile|log|adapter)(?:=(.*))?$/.exec(argv[i]);
+    const m = /^--(pack|profile|log|adapter|jira-config|jira-config-path)(?:=(.*))?$/.exec(argv[i]);
     if (!m) throw new Error(`unknown option "${argv[i]}"`);
     const value = m[2] ?? argv[(i += 1)];
     if (value === undefined) throw new Error(`option --${m[1]} needs a value`);
-    (cli[m[1]] ??= []).push(...(m[1] === 'log' ? [value] : list(value)));
+    (cli[m[1]] ??= []).push(...(m[1] === 'log' || m[1].startsWith('jira-') ? [value] : list(value)));
   }
   /** @type {Record<string, unknown>} */
   let file = {};
@@ -53,6 +101,14 @@ export function parseConfig(argv, env, cwd) {
   };
   const abs = (/** @type {string[]} */ a) => a.map((p) => resolve(cwd, p));
   return {
+    jira: resolveJira(cli, file, cwd),
+    escalateTo: typeof file.escalateTo === 'string' && file.escalateTo ? file.escalateTo : undefined,
+    prDiffLimit: positiveInt(file, 'prDiffLimit'),
+    checkTimeoutMs: positiveInt(file, 'checkTimeoutMs'),
+    reviewTimeoutMs: positiveInt(file, 'reviewTimeoutMs'),
+    deadlineMs: positiveInt(file, 'deadlineMs'),
+    projectDir: env.CLAUDE_PROJECT_DIR ? resolve(env.CLAUDE_PROJECT_DIR) : undefined,
+    humanOwner: typeof file.humanOwner === 'string' && file.humanOwner ? file.humanOwner : undefined,
     packs: abs(pick('pack')),
     profiles: abs(pick('profile')),
     log: abs(pick('log').slice(-1))[0],

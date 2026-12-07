@@ -27,6 +27,23 @@ describe('buildResponse', () => {
       hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'x' },
     });
   });
+
+  it('an allow with a systemMessage is not silent, for Stop and PostToolUse', () => {
+    expect(buildResponse('Stop', { decision: 'allow', systemMessage: 'gave up: ask the owner' })).toEqual({ systemMessage: 'gave up: ask the owner' });
+    expect(buildResponse('PostToolUse', { decision: 'allow', systemMessage: 'm' })).toEqual({ systemMessage: 'm' });
+    expect(buildResponse('PostToolUse', { decision: 'allow', additionalContext: 'x', systemMessage: 'm' })).toEqual({
+      hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'x' },
+      systemMessage: 'm',
+    });
+    expect(buildResponse('Stop', { decision: 'block', reason: 'r', systemMessage: 'm' })).toEqual({ decision: 'block', reason: 'r', systemMessage: 'm' });
+  });
+});
+
+describe('mergeResults systemMessage', () => {
+  it('joins system messages from every result', () => {
+    expect(mergeResults([{ decision: 'allow', systemMessage: 'a' }, { decision: 'allow' }, { decision: 'block', reason: 'r', systemMessage: 'b' }]))
+      .toEqual({ decision: 'block', reason: 'r', systemMessage: 'a\nb' });
+  });
 });
 
 describe('runHook', () => {
@@ -37,6 +54,24 @@ describe('runHook', () => {
     });
     expect(seen).toEqual({ stopHookActive: true });
     expect(out).toEqual({ output: null, exitCode: 0 });
+  });
+
+  it('gives each handler a deadline inside the hook timeout (deadlineMs, default 270s)', async () => {
+    let deadline;
+    const handlers = { 'task.closing': (ctx) => ((deadline = ctx.deadline), { decision: 'allow' }) };
+    const before = Date.now();
+    await runHook('Stop', { cwd: process.cwd() }, { handlers });
+    expect(deadline - before).toBeGreaterThanOrEqual(269000);
+    expect(deadline - before).toBeLessThanOrEqual(271000);
+    await runHook('Stop', { cwd: process.cwd() }, { handlers, deadlineMs: 5000 });
+    expect(deadline - Date.now()).toBeLessThanOrEqual(5000);
+  });
+
+  it('shows a give-up systemMessage on an allowed Stop', async () => {
+    const out = await runHook('Stop', { cwd: process.cwd() }, {
+      handlers: { 'task.closing': () => ({ decision: 'allow', escalation: 'e', systemMessage: 'stop and ask the human owner' }) },
+    });
+    expect(out.output).toEqual({ systemMessage: 'stop and ask the human owner' });
   });
 
   it('blocks Stop when the handler blocks', async () => {

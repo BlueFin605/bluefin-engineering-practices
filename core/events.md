@@ -10,3 +10,42 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `pr.changed` | A pull request was opened or its branch was pushed; checks and code review re-run. |
 
 Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `Stop` to `task.closing`; project adapters are added with `--adapter <module>`.
+
+The default `plan.drafted` handler injects the matching pieces (the work-breakdown practice) and records the expected `plan.yaml` (`data.planYamlPath`, else beside `data.planPath`) as pending in `pending-plans.json` in the log's directory (else `<project dir>/.bep`), keyed by absolute path. `task.closing` then blocks while a pending `plan.yaml` is missing or fails `practices/work-breakdown/plan.schema.json`; after 3 consecutive blocks, the next `stop_hook_active` stop is allowed with an escalation, logged and shown to the user as a `systemMessage`.
+
+Once `plan.yaml` is valid, `task.closing` syncs it to Jira and then reviews it. The sync runs only when the file changed since its last complete sync (`syncedHash` in `reviews.json`), so a failing review does not repeat the PUTs or overwrite edits made in Jira. It creates items without a key (writing each key back, retried once; a failed write-back names the created key), updates summary, description, labels (added or removed, so labels set in Jira stay) and parent, and reports issues under the epic that the plan no longer has as orphans in an escalation. It never deletes.
+
+Hook state and relative event paths are anchored to the project directory: `CLAUDE_PROJECT_DIR` when set, else the payload `cwd`. A `cd` into a submodule therefore does not move state or narrow the Definition-of-Done scan. State files are written atomically (`core/state.js`).
+
+The Definition-of-Done gate runs on every Stop, so it starts cheap: one `git status --porcelain=v2 --branch` per repo (submodules found from `.gitmodules`), fingerprinted with the mtime and size of each listed file. When that matches the last clean run, it allows without the branch diff or hashing any file. The AI-DLC adapter likewise skips audit shards not modified since its cursor.
+
+## Time limits
+
+Claude Code kills a hook at its `timeout`; a killed hook fails open, saves no state and repeats next turn. So each hook run has a total deadline inside that timeout, and every slow step is capped by it:
+
+| BEP_CONFIG key | Default | What |
+|---|---|---|
+| `deadlineMs` | 270000 | Total time for one hook run. Keep it below the hook `timeout` (300s in the Home settings). |
+| `checkTimeoutMs` | 120000 | Each Definition-of-Done or pull-request check. |
+| `reviewTimeoutMs` | 100000 | Each reviewer run. |
+
+Each Jira request times out after 15s. A check, Jira sync step or review that no longer fits before the deadline is skipped: the hook allows, keeps its state (the plan stays pending, the DoD pass is not recorded), and says so in an escalation and a `systemMessage`. It runs again on the next stop or push.
+
+Every loop-guard give-up and every deadline skip sets a top-level `systemMessage` in the hook output, so an allowed stop with an escalation is never silent.
+
+Data shapes from the AI-DLC adapter (`adapters/aidlc`): `plan.drafted {recordDir, planPath, planYamlPath, hash, changedFiles}`, `plan.approved {recordDir, approvedAt, planYamlPath}`.
+
+The default `plan.approved` handler reads `plan.yaml` (`data.planYamlPath`, else `<recordDir>/inception/delivery-planning/plan.yaml`) and moves its Jira tickets to `Ready` (dean tasks without `after` to `Waiting for Action`, dean tasks with `after` untouched). Only tickets still in `Backlog` move: a plan approved again mid-build never drags `In Progress` or `Done` work back; others are logged as skipped. Transitions are looked up per issue. It needs the `jira` hook config (`--jira-config <json file>` with `--jira-config-path`, default `practices.jira`, or a `jira` key in `BEP_CONFIG`). Failures and missing config are logged as an escalation and never block.
+
+## pr.changed
+
+The built-in core adapter raises `pr.changed {repoDir, pr, url}` on a `PostToolUse` Bash call that runs `gh pr create` (the PR URL is read from the tool output, else `gh pr view`), or `git push` (not `--delete`, `--dry-run`, tags-only) where `gh pr view --json number,url,state` finds an **open** PR for the branch. Compound commands are split on `&&`, `||`, `;`, `|`; the repo is the cwd plus any `cd <dir>` or `git -C <dir>`. A `gh` failure emits nothing.
+
+The default `pr.changed` handler:
+
+1. Lists the PR's files (`gh pr diff --name-only`) and re-runs the `task.closing` checks for them (cached in `dod-pr.json`). A failure blocks and no review runs.
+2. Runs the `pr.changed` pieces that carry a `check`. A failure blocks.
+3. Sends the PR diff (`gh pr diff`, truncated to `prDiffLimit` characters, default 200000, BEP_CONFIG key `prDiffLimit`) to the reviewer with `practices/definition-of-done/code-review-checklist.md` plus the text-only `pr.changed` pieces as checklist items.
+4. Posts one `gh pr comment` grouped by must-fix / should-fix / note (a comment failure is an escalation). A must-fix, or an unavailable reviewer, blocks. `PostToolUse` has no real "block": the `{decision: 'block', reason}` response is shown to the model as feedback.
+
+Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pass skips the reviewer; after a failure it re-blocks with the stored findings without calling the reviewer. `PostToolUse` has no `stop_hook_active`, so the loop guard counts identical consecutive blocks per PR and diff hash: after 3, the next identical one is allowed with an escalation and a `systemMessage`. The plan reviewer re-blocks an unchanged failed plan the same way (`reviews.json`).
