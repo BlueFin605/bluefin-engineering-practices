@@ -1,0 +1,21 @@
+{
+  "name": "bluefin-engineering-practices",
+  "version": "0.1.0",
+  "description": "AI-focused engineering practices, plus the hooks and adapters that load and enforce them",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "vitest": "^5.1.2"
+  }
+}

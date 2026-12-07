@@ -1,0 +1,10 @@
+# Events (phase 1)
+
+Neutral events raised by the hook entry scripts. Practice pieces subscribe to these by name in their `events:` frontmatter.
+
+| Event | Meaning |
+|---|---|
+| `plan.drafted` | A work plan has been written or changed and needs its format check, sync and review. |
+| `plan.approved` | A human approved the plan; its tickets can move to `Ready`. |
+| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs. |
+| `pr.changed` | A pull request was opened or its branch was pushed; checks and code review re-run. |
