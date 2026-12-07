@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import picomatch from 'picomatch';
 import { tokenize } from '../../core/shell.js';
@@ -206,6 +206,9 @@ export function createAdapter(options = {}) {
         for (const file of files) {
           let text;
           try {
+            // A shard last written at or before the cursor cannot hold a newer approval: skip it
+            // without reading, so a Stop does not re-parse every audit shard every turn.
+            if (!Number.isNaN(cursor) && statSync(`${recordAbs}/audit/${file}`).mtimeMs <= cursor) continue;
             text = readFileSync(`${recordAbs}/audit/${file}`, 'utf8');
           } catch {
             continue;

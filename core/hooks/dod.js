@@ -63,36 +63,129 @@ function baseRef(/** @type {GitRunner} */ git, /** @type {string} */ cwd, /** @t
   return candidates.find((r) => refExists(git, cwd, r));
 }
 
-/** @param {string} out NUL-separated `status --porcelain=v1 -z` output. @returns {string[]} */
-function parseStatus(out) {
+/** Text after the first `n` space-separated fields of `s`. */
+function afterFields(/** @type {string} */ s, /** @type {number} */ n) {
+  let at = 0;
+  for (let k = 0; k < n; k += 1) at = s.indexOf(' ', at) + 1;
+  return s.slice(at);
+}
+
+/** Fields before the path, per `status --porcelain=v2` entry type. */
+const V2_FIELDS = /** @type {Record<string, number>} */ ({ 1: 8, 2: 9, u: 10, '?': 1 });
+
+/**
+ * Parse `status --porcelain=v2 --branch -z`: HEAD commit, branch, and the changed paths.
+ * @param {string} out
+ * @returns {{head: string, branch: string|undefined, files: string[]}}
+ */
+export function parseStatusV2(out) {
   const parts = out.split('\0');
+  let head = '';
+  /** @type {string|undefined} */
+  let branch;
+  /** @type {string[]} */
   const files = [];
   for (let i = 0; i < parts.length; i += 1) {
     const entry = parts[i];
-    if (entry.length < 4) continue;
-    files.push(entry.slice(3));
-    if (entry[0] === 'R' || entry[0] === 'C' || entry[1] === 'R' || entry[1] === 'C') i += 1; // skip the original path
+    if (!entry) continue;
+    if (entry.startsWith('# branch.oid ')) {
+      const v = entry.slice('# branch.oid '.length);
+      head = v === '(initial)' ? '' : v;
+    } else if (entry.startsWith('# branch.head ')) {
+      const v = entry.slice('# branch.head '.length);
+      branch = v === '(detached)' ? undefined : v;
+    } else if (V2_FIELDS[entry[0]] !== undefined) {
+      files.push(afterFields(entry, V2_FIELDS[entry[0]]));
+      if (entry[0] === '2') i += 1; // skip the original path of a rename or copy
+    }
   }
-  return files;
+  return { head, branch, files };
 }
 
 /**
+ * One repo's cheap state from a single `git status --porcelain=v2 --branch` call.
+ * @typedef {{prefix: string, root: string, status: string, head: string, branch: string|undefined, files: string[], submodulePaths: Set<string>}} RepoScan
+ */
+
+/**
+ * Submodule paths declared in `<root>/.gitmodules` (no git call when there is none).
+ * @param {GitRunner} git @param {string} root @returns {string[]}
+ */
+function declaredSubmodules(git, root) {
+  if (!existsSync(join(root, '.gitmodules'))) return [];
+  try {
+    return git(['config', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], root)
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/^\S+\s+/, ''))
+      .filter(Boolean)
+      .map(slash);
+  } catch {
+    return []; // no path entries
+  }
+}
+
+/**
+ * Cheap scan of the top repo (the one holding `cwd`) and each initialised submodule, recursively:
+ * one `rev-parse --show-toplevel`, one `config` per repo that has a .gitmodules, and one `status`
+ * per repo. (`git submodule status` and `submodule foreach` spawn per submodule and are far slower.)
  * @param {GitRunner} git
- * @param {string} root Absolute repo root.
- * @param {string} prefix
- * @param {Set<string>} submodulePaths Submodule paths relative to this repo (ignored as files).
+ * @param {string} cwd
+ * @returns {RepoScan[]|null} null when `cwd` is not in a git repository.
+ */
+function scanRepos(git, cwd) {
+  let top;
+  try {
+    top = resolve(git(['rev-parse', '--show-toplevel'], cwd).trim());
+  } catch {
+    return null;
+  }
+  /** @type {RepoScan[]} */
+  const repos = [];
+  const visit = (/** @type {string} */ root, /** @type {string} */ prefix) => {
+    const subs = declaredSubmodules(git, root);
+    // Submodules are scanned on their own, so the parent's status ignores them.
+    const status = git(['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=all'], root);
+    repos.push({ prefix, root, status, ...parseStatusV2(status), submodulePaths: new Set(subs) });
+    for (const sub of subs) {
+      const subRoot = resolve(root, sub);
+      if (existsSync(join(subRoot, '.git'))) visit(subRoot, prefix ? `${prefix}/${sub}` : sub);
+    }
+  };
+  visit(top, '');
+  return repos;
+}
+
+/**
+ * Fingerprint of the scanned state: each repo's status (with its HEAD commit), plus the mtime and
+ * size of every file the status lists. Equal fingerprints mean nothing changed since the last run,
+ * without hashing any file content.
+ * @param {RepoScan[]} scans
+ * @returns {string}
+ */
+export function fingerprint(scans) {
+  const h = createHash('sha256');
+  for (const s of scans) {
+    h.update(`${s.prefix}\0${s.status}\0`);
+    for (const f of s.files) {
+      try {
+        const st = statSync(resolve(s.root, f));
+        h.update(`${f}\0${st.mtimeMs}\0${st.size}\0`);
+      } catch {
+        h.update(`${f}\0gone\0`);
+      }
+    }
+  }
+  return h.digest('hex');
+}
+
+/**
+ * Full change list for one scanned repo: its status files plus the branch diff against its base.
+ * @param {GitRunner} git
+ * @param {RepoScan} scan
  * @returns {RepoChanges}
  */
-function collectRepo(git, root, prefix, submodulePaths) {
-  const files = new Set(parseStatus(git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], root)));
-  const branchOut = (() => {
-    try {
-      return git(['symbolic-ref', '--short', '-q', 'HEAD'], root).trim();
-    } catch {
-      return '';
-    }
-  })();
-  const branch = branchOut || undefined;
+function collectRepo(git, { root, prefix, files: changed, branch, submodulePaths }) {
+  const files = new Set(changed);
   const base = baseRef(git, root, branch);
   if (base) {
     try {
@@ -108,30 +201,11 @@ function collectRepo(git, root, prefix, submodulePaths) {
  * Changed files per repo: the top repo (the one holding `cwd`) plus each initialised submodule.
  * @param {GitRunner} git
  * @param {string} cwd
+ * @param {RepoScan[]|null} [scans] A scan already made (else one is made).
  * @returns {RepoChanges[]|null} null when `cwd` is not in a git repository.
  */
-export function collectChanges(git, cwd) {
-  let top;
-  try {
-    top = resolve(git(['rev-parse', '--show-toplevel'], cwd).trim());
-  } catch {
-    return null;
-  }
-  /** @type {string[]} */
-  let subs = [];
-  try {
-    subs = git(['submodule', 'foreach', '--quiet', '--recursive', 'echo $displaypath'], top).split(/\r?\n/).map((s) => slash(s.trim())).filter(Boolean);
-  } catch {
-    // no submodule support or none configured
-  }
-  const repos = [collectRepo(git, top, '', new Set(subs))];
-  for (const sub of subs) {
-    const root = resolve(top, sub);
-    if (!existsSync(join(root, '.git'))) continue;
-    const nested = new Set(subs.filter((s) => s.startsWith(`${sub}/`)).map((s) => s.slice(sub.length + 1)));
-    repos.push(collectRepo(git, root, sub, nested));
-  }
-  return repos;
+export function collectChanges(git, cwd, scans = scanRepos(git, cwd)) {
+  return scans ? scans.map((s) => collectRepo(git, s)) : null;
 }
 
 /** All changed files relative to the top repo, with the content hash of the whole set. */
@@ -167,7 +241,13 @@ function summarise(/** @type {RepoChanges[]} */ repos) {
 /** @param {import('./handlers.js').HandlerContext} ctx */
 const dodFile = (ctx, name = 'dod.json') => join(stateDirOf(ctx), name);
 
-/** @param {import('./handlers.js').HandlerContext} ctx @param {string} [name] @returns {{lastPassHash?: string, signature?: string|null, blocks: number}} */
+/**
+ * `passFingerprint` is the cheap fingerprint of the last run that allowed cleanly (`passEmpty`:
+ * it had no changed files); an equal fingerprint next time skips the full scan.
+ * @typedef {{lastPassHash?: string, signature?: string|null, blocks: number, passFingerprint?: string, passEmpty?: boolean}} DodState
+ */
+
+/** @param {import('./handlers.js').HandlerContext} ctx @param {string} [name] @returns {DodState} */
 function loadState(ctx, name) {
   const raw = readJson(dodFile(ctx, name), null);
   if (!raw || typeof raw !== 'object') return { blocks: 0 };
@@ -175,6 +255,7 @@ function loadState(ctx, name) {
     lastPassHash: typeof raw.lastPassHash === 'string' ? raw.lastPassHash : undefined,
     signature: typeof raw.signature === 'string' ? raw.signature : null,
     blocks: Number.isInteger(raw.blocks) ? raw.blocks : 0,
+    ...(typeof raw.passFingerprint === 'string' && { passFingerprint: raw.passFingerprint, passEmpty: raw.passEmpty === true }),
   };
 }
 
@@ -221,17 +302,27 @@ export async function runDod(ctx, opts = {}) {
   try {
     /** @type {RepoChanges[]|null} */
     let repos;
+    /** @type {string|undefined} */
+    let fp;
     if (opts.repo) {
       const root = resolve(git(['rev-parse', '--show-toplevel'], opts.repo.dir).trim());
       repos = [{ prefix: '', root, files: opts.repo.files.map(slash), branch: undefined }];
     } else {
-      repos = collectChanges(git, projectRoot(ctx));
+      // Cheap first: HEAD and status per repo. Unchanged since a clean run means nothing to do,
+      // which is every chat-only turn.
+      const scans = scanRepos(git, projectRoot(ctx));
+      if (!scans) return { decision: 'allow' };
+      fp = fingerprint(scans);
+      if (state.passFingerprint === fp) {
+        return state.passEmpty ? { decision: 'allow' } : { decision: 'allow', checks: [{ name: 'definition-of-done', skipped: 'unchanged since last passing run' }] };
+      }
+      repos = collectChanges(git, projectRoot(ctx), scans);
     }
     if (!repos) return { decision: 'allow' };
     const top = repos[0].root;
     const { files, present, hash } = summarise(repos);
     if (files.length === 0) {
-      if (state.blocks > 0 || state.signature) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 }, opts.stateFile);
+      if (state.blocks > 0 || state.signature || fp) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0, ...(fp && { passFingerprint: fp, passEmpty: true }) }, opts.stateFile);
       return { decision: 'allow' };
     }
 
@@ -273,7 +364,7 @@ export async function runDod(ctx, opts = {}) {
         if (state.blocks > 0 || state.signature) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 }, opts.stateFile);
         return { decision: 'allow', checks, escalation: incomplete, systemMessage: incomplete };
       }
-      saveState(ctx, { lastPassHash: hash, signature: null, blocks: 0 }, opts.stateFile);
+      saveState(ctx, { lastPassHash: hash, signature: null, blocks: 0, ...(fp && { passFingerprint: fp, passEmpty: false }) }, opts.stateFile);
       return { decision: 'allow', checks };
     }
 

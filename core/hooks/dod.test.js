@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultHandlers } from './handlers.js';
-import { collectChanges, defaultGit } from './dod.js';
+import { collectChanges, defaultGit, parseStatusV2 } from './dod.js';
 
 // Real git repos are slow on Windows, especially with submodules.
 vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
@@ -87,6 +87,29 @@ describe('Definition-of-Done gate', () => {
     write('a.js', 'changed\n');
     await stop([piece(check)]);
     expect(readFileSync(counter, 'utf8')).toBe('xx');
+  });
+
+  it('an unchanged turn costs only the cheap fingerprint: no branch diff, base-ref lookups or file hashing', async () => {
+    write('a.js', 'x\n');
+    git(['add', 'a.js']);
+    git(['commit', '-q', '-m', 'on feature']);
+    write('b.js', 'y\n');
+    const seen = [];
+    const spy = (args, cwd) => (seen.push(args.join(' ')), defaultGit(args, cwd));
+    expect((await stop([piece(PASS)], { git: spy })).decision).toBe('allow');
+    expect(seen.some((a) => a.startsWith('diff '))).toBe(true);
+    seen.length = 0;
+    const second = await stop([piece(FAIL)], { git: spy });
+    expect(second.decision).toBe('allow');
+    expect(second.checks).toEqual([{ name: 'definition-of-done', skipped: 'unchanged since last passing run' }]);
+    expect(seen).toEqual(['rev-parse --show-toplevel', 'status --porcelain=v2 --branch -z --untracked-files=all --ignore-submodules=all']);
+  });
+
+  it('a content change with the same status line still re-runs the checks', async () => {
+    write('a.js', 'x\n');
+    expect((await stop([piece(PASS)])).decision).toBe('allow');
+    write('a.js', 'a longer change\n');
+    expect((await stop([piece(FAIL)])).decision).toBe('block');
   });
 
   it('clears the block counter on a pass', async () => {
@@ -260,5 +283,25 @@ describe('submodules', () => {
     const r = await stop([]);
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('commits on master in libs/sub not on origin');
+  });
+});
+
+describe('parseStatusV2', () => {
+  it('reads head, branch and paths, including spaces, renames and untracked files', () => {
+    const out = [
+      '# branch.oid 0123abcd',
+      '# branch.head feature/x',
+      '1 .M N... 100644 100644 100644 aaa bbb src/a file.js',
+      '2 R. N... 100644 100644 100644 aaa bbb R100 new name.js',
+      'old name.js',
+      'u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.js',
+      '? untracked dir/x.js',
+      '',
+    ].join('\0');
+    expect(parseStatusV2(out)).toEqual({ head: '0123abcd', branch: 'feature/x', files: ['src/a file.js', 'new name.js', 'conflict.js', 'untracked dir/x.js'] });
+  });
+
+  it('handles a detached head and a repo with no commits', () => {
+    expect(parseStatusV2('# branch.oid (initial)\0# branch.head (detached)\0')).toEqual({ head: '', branch: undefined, files: [] });
   });
 });

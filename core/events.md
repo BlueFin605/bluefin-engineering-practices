@@ -17,6 +17,8 @@ Once `plan.yaml` is valid, `task.closing` syncs it to Jira and then reviews it. 
 
 Hook state and relative event paths are anchored to the project directory: `CLAUDE_PROJECT_DIR` when set, else the payload `cwd`. A `cd` into a submodule therefore does not move state or narrow the Definition-of-Done scan. State files are written atomically (`core/state.js`).
 
+The Definition-of-Done gate runs on every Stop, so it starts cheap: one `git status --porcelain=v2 --branch` per repo (submodules found from `.gitmodules`), fingerprinted with the mtime and size of each listed file. When that matches the last clean run, it allows without the branch diff or hashing any file. The AI-DLC adapter likewise skips audit shards not modified since its cursor.
+
 ## Time limits
 
 Claude Code kills a hook at its `timeout`; a killed hook fails open, saves no state and repeats next turn. So each hook run has a total deadline inside that timeout, and every slow step is capped by it:

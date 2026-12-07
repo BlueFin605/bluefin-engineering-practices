@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -235,6 +235,19 @@ describe('plan.approved with no cursor (first run, lost state, other project dir
     writeFileSync(statePath(), '{not json');
     expect(run(at('2026-11-27T10:05:00Z'), 'bash-approve-bare')).toHaveLength(1);
     expect(JSON.parse(readFileSync(statePath(), 'utf8')).approvals).toBeTypeOf('object');
+  });
+
+  it('does not read shards last modified at or before the cursor', () => {
+    const a = at('2026-12-08T00:00:00Z');
+    a.mapEvents('Stop', { cwd });
+    // A newer row in a shard whose mtime predates the cursor is never read.
+    appendApproval('2026-12-08T03:00:00Z');
+    const old = new Date('2026-11-26T09:30:00Z');
+    utimesSync(SHARD(), old, old);
+    expect(a.mapEvents('Stop', { cwd })).toEqual([]);
+    const now = new Date();
+    utimesSync(SHARD(), now, now);
+    expect(a.mapEvents('Stop', { cwd }).map((e) => e.data.approvedAt)).toEqual(['2026-12-08T03:00:00Z']);
   });
 
   it('marks a record with no audit yet as seen, so its first approval later emits', () => {
