@@ -1,10 +1,19 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
+import { createJiraClient } from '../jira/client.js';
+import { getAuthHeader } from '../jira/credential.js';
+import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { renderContext, selectPieces } from '../loader/index.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
 // practice-supplied check once more than one practice needs a Stop-time format check.
 import { planApproved } from './plan-approved.js';
+import { syncPlan, toAdf } from '../../practices/work-breakdown/jira-sync.js';
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
+
+const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'practices', 'work-breakdown', 'review-checklist.md');
 
 /**
  * Result of handling one event.
@@ -15,6 +24,7 @@ import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
  * @property {string} [additionalContext] Guidance injected into the agent's context.
  * @property {unknown[]} [checks] Check results, logged.
  * @property {number} [tokens]
+ * @property {number} [costUsd]
  * @property {string} [escalation]
  */
 
@@ -26,6 +36,8 @@ import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
  * @property {string} cwd
  * @property {string} [stateDir] Directory for hook state files (the log's directory, else `<cwd>/.bep`).
  * @property {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>}} [jira] Jira site and credential name (fetch/getAuth are for tests).
+ * @property {(input: {checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string}, opts: {timeoutMs: number}) => Promise<import('../reviewer.js').ReviewResult>} [review] Plan reviewer (injectable; defaults to `claude -p`).
+ * @property {number} [reviewTimeoutMs] Reviewer timeout, default 100s (the Stop hook allows 120s).
  * @property {() => import('../loader/index.js').Piece[]} getPieces Pieces from the configured pack and profile (loaded lazily, once).
  */
 
@@ -77,15 +89,129 @@ function planDrafted(ctx) {
   return result;
 }
 
+/** @param {HandlerContext} ctx */
+const reviewsFile = (ctx) => join(ctx.stateDir ?? join(ctx.cwd, '.bep'), 'reviews.json');
+
 /**
- * task.closing: block while a pending plan.yaml is missing or invalid.
- * TODO(BEP-22): the Definition-of-Done gate (run checks of matching pieces, block on failure)
- * is added here. Until then closing is only blocked by the plan check, so the hook can ship and
- * be logged before any gate exists.
+ * Last reviewed state per plan: path to {hash, pass}. A missing or corrupt file counts as empty.
  * @param {HandlerContext} ctx
- * @returns {HandlerResult}
+ * @returns {Record<string, {hash: string, pass: boolean}>}
  */
-function taskClosing(ctx) {
+function loadReviews(ctx) {
+  try {
+    const raw = JSON.parse(readFileSync(reviewsFile(ctx), 'utf8'));
+    return raw?.reviews && typeof raw.reviews === 'object' && !Array.isArray(raw.reviews) ? raw.reviews : {};
+  } catch {
+    return {};
+  }
+}
+
+/** @param {HandlerContext} ctx @param {Record<string, {hash: string, pass: boolean}>} reviews */
+function saveReviews(ctx, reviews) {
+  const file = reviewsFile(ctx);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ reviews }, null, 2) + '\n');
+}
+
+/** @param {import('../reviewer.js').Finding[]} findings @param {boolean} pass @returns {string} */
+function formatFindings(findings, pass) {
+  const lines = [`Plan review: ${pass ? 'PASS' : 'FAIL'}`];
+  for (const severity of ['must-fix', 'should-fix', 'note']) {
+    const group = findings.filter((f) => f.severity === severity);
+    if (group.length === 0) continue;
+    lines.push('', `${severity}:`, ...group.map((f) => `- [${f.item}] ${f.message}`));
+  }
+  if (findings.length === 0) lines.push('', 'No findings.');
+  return lines.join('\n');
+}
+
+/**
+ * Sync, then review one structurally valid plan.yaml and post the verdict on its Epic.
+ * @param {HandlerContext} ctx
+ * @param {string} path plan.yaml path relative to cwd.
+ * @returns {Promise<{block?: string, escalations: string[], tokens: number, costUsd: number, checks: unknown[]}>}
+ */
+async function reviewPlanFile(ctx, path) {
+  const file = resolve(ctx.cwd, path);
+  /** @type {string[]} */
+  const escalations = [];
+  /** @type {unknown[]} */
+  const checks = [];
+  const out = { escalations, tokens: 0, costUsd: 0, checks };
+  const jira = ctx.jira?.site && ctx.jira.credential ? ctx.jira : undefined;
+
+  if (jira) {
+    try {
+      const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth });
+      checks.push({ name: 'jira-sync', ok: sync.errors.length === 0, created: sync.created.length, updated: sync.updated.length });
+      if (sync.errors.length > 0) {
+        return { ...out, block: `Jira sync of ${path} failed:\n${sync.errors.map((e) => '- ' + e).join('\n')}\n\nFix the cause and stop again.` };
+      }
+    } catch (err) {
+      return { ...out, block: `Jira sync of ${path} failed: ${err instanceof Error ? err.message : err}\n\nStop again to retry.` };
+    }
+  } else {
+    escalations.push(`plan review for ${path} ran without Jira sync (Jira is not configured)`);
+  }
+
+  const planText = readFileSync(file, 'utf8');
+  const hash = createHash('sha256').update(planText).digest('hex');
+  const reviews = loadReviews(ctx);
+  if (reviews[path]?.hash === hash && reviews[path].pass) {
+    checks.push({ name: 'plan-review', skipped: 'unchanged since last passing review' });
+    return out;
+  }
+
+  /** @type {any} */
+  const plan = parseYaml(planText);
+  let spec;
+  if (typeof plan?.spec === 'string') {
+    const specFile = resolve(ctx.cwd, plan.spec);
+    if (existsSync(specFile)) spec = readFileSync(specFile, 'utf8');
+  }
+  const reviewer = ctx.review ?? claudeReview;
+  const result = await reviewer(
+    { checklist: readFileSync(CHECKLIST_FILE, 'utf8'), artifacts: [{ name: 'plan.yaml', text: planText }], spec },
+    { timeoutMs: ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS },
+  );
+  if (!result.ok) {
+    reviews[path] = { hash, pass: false };
+    saveReviews(ctx, reviews);
+    checks.push({ name: 'plan-review', ok: false, error: result.reason });
+    return { ...out, block: `reviewer unavailable: ${result.reason}\n\nStop again to retry the plan review.` };
+  }
+  out.tokens = result.tokens ?? 0;
+  out.costUsd = result.costUsd ?? 0;
+  const mustFix = result.findings.filter((f) => f.severity === 'must-fix');
+  const pass = mustFix.length === 0;
+  reviews[path] = { hash, pass };
+  saveReviews(ctx, reviews);
+  checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length });
+
+  const text = formatFindings(result.findings, pass);
+  const epicKey = plan?.epic?.key;
+  if (jira && typeof epicKey === 'string') {
+    try {
+      const client = createJiraClient({ site: jira.site, fetch: jira.fetch, getAuth: jira.getAuth ?? (() => getAuthHeader(jira.credential)) });
+      await client.addComment(epicKey, toAdf(text));
+    } catch (err) {
+      escalations.push(`could not post the plan review comment on ${epicKey}: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+  if (!pass) return { ...out, block: `Plan review found must-fix problems in ${path}:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix plan.yaml and stop again.\n\n${text}` };
+  return out;
+}
+
+/**
+ * task.closing: block while a pending plan.yaml is missing or invalid; once it is valid, sync it to
+ * Jira, review it (skipped if unchanged since a passing review) and block on any must-fix finding
+ * or an unavailable reviewer. All blocks share one loop guard.
+ * TODO(BEP-22): the Definition-of-Done gate (run checks of matching pieces, block on failure)
+ * is added here.
+ * @param {HandlerContext} ctx
+ * @returns {Promise<HandlerResult>}
+ */
+async function taskClosing(ctx) {
   const pending = loadPending(ctx);
   const paths = Object.keys(pending);
   if (paths.length === 0) return { decision: 'allow' };
@@ -93,21 +219,44 @@ function taskClosing(ctx) {
   const reasons = [];
   /** @type {string[]} */
   const escalations = [];
+  /** @type {unknown[]} */
+  const checks = [];
+  let tokens = 0;
+  let costUsd = 0;
   for (const path of paths) {
     const r = validatePlanFile(resolve(ctx.cwd, path));
-    if (r.ok) {
-      delete pending[path];
-    } else if (ctx.data.stopHookActive === true && pending[path] >= MAX_PLAN_BLOCKS) {
+    const guarded = ctx.data.stopHookActive === true && pending[path] >= MAX_PLAN_BLOCKS;
+    if (!r.ok && guarded) {
       escalations.push('plan.yaml still invalid after ' + MAX_PLAN_BLOCKS + ' attempts: ' + path);
-    } else {
+    } else if (!r.ok) {
       pending[path] += 1;
       const list = r.missing ? [path + ' does not exist'] : r.errors.map((e) => '- ' + e);
       reasons.push(path + ' is ' + (r.missing ? 'missing' : 'invalid') + ':\n' + list.join('\n') + '\n\nFix plan.yaml (see the work-breakdown practice) and stop again.');
+    } else if (guarded) {
+      escalations.push('plan review still failing after ' + MAX_PLAN_BLOCKS + ' attempts: ' + path);
+    } else {
+      const rv = await reviewPlanFile(ctx, path);
+      escalations.push(...rv.escalations);
+      checks.push(...rv.checks);
+      tokens += rv.tokens;
+      costUsd += rv.costUsd;
+      if (rv.block) {
+        pending[path] += 1;
+        reasons.push(rv.block);
+      } else {
+        delete pending[path];
+      }
     }
   }
   savePending(ctx, pending);
-  if (reasons.length > 0) return { decision: 'block', reason: reasons.join('\n\n') };
-  return escalations.length > 0 ? { decision: 'allow', escalation: escalations.join('; ') } : { decision: 'allow' };
+  /** @type {HandlerResult} */
+  const result = { decision: reasons.length > 0 ? 'block' : 'allow' };
+  if (reasons.length > 0) result.reason = reasons.join('\n\n');
+  if (checks.length > 0) result.checks = checks;
+  if (tokens > 0) result.tokens = tokens;
+  if (costUsd > 0) result.costUsd = costUsd;
+  if (escalations.length > 0) result.escalation = escalations.join('; ');
+  return result;
 }
 
 /**

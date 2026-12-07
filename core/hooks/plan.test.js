@@ -21,7 +21,8 @@ beforeEach(() => {
 afterEach(() => rmSync(cwd, { recursive: true, force: true }));
 
 const getPieces = () => loadPieces([PACK]);
-const ctx = (event, data = {}) => ({ event, data, payload: {}, cwd, stateDir: join(cwd, '.bep'), getPieces });
+const passReview = async () => ({ ok: true, pass: true, findings: [] });
+const ctx = (event, data = {}) => ({ event, data, payload: {}, cwd, stateDir: join(cwd, '.bep'), getPieces, review: passReview });
 const draft = (data = { planPath: `${PLAN_DIR}/bolt-plan.md`, changedFiles: [`${PLAN_DIR}/bolt-plan.md`] }) =>
   defaultHandlers['plan.drafted'](ctx('plan.drafted', data));
 const stop = (stopHookActive = false) => defaultHandlers['task.closing'](ctx('task.closing', { stopHookActive }));
@@ -46,63 +47,65 @@ describe('plan.drafted', () => {
 });
 
 describe('task.closing plan check', () => {
-  it('allows when nothing is pending, even with a corrupt state file', () => {
-    expect(stop()).toEqual({ decision: 'allow' });
+  it('allows when nothing is pending, even with a corrupt state file', async () => {
+    expect(await stop()).toEqual({ decision: 'allow' });
     mkdirSync(join(cwd, '.bep'), { recursive: true });
     writeFileSync(join(cwd, '.bep', 'pending-plans.json'), '{not json');
-    expect(stop()).toEqual({ decision: 'allow' });
+    expect(await stop()).toEqual({ decision: 'allow' });
   });
 
-  it('blocks when plan.yaml is missing', () => {
+  it('blocks when plan.yaml is missing', async () => {
     draft();
-    const r = stop();
+    const r = await stop();
     expect(r.decision).toBe('block');
     expect(r.reason).toContain(`${PLAN_DIR}/plan.yaml is missing`);
     expect(r.reason).toContain('stop again');
     expect(pendingState()[`${PLAN_DIR}/plan.yaml`]).toBe(1);
   });
 
-  it('blocks with the errors when plan.yaml is invalid', () => {
+  it('blocks with the errors when plan.yaml is invalid', async () => {
     draft();
     writePlanYaml(validPlan.replace('project: BEP', 'project: bep'));
-    const r = stop();
+    const r = await stop();
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('project: "bep" does not match');
   });
 
-  it('allows and clears pending when plan.yaml is valid', () => {
+  it('allows and clears pending when plan.yaml is valid', async () => {
     draft();
     writePlanYaml(validPlan);
-    expect(stop()).toEqual({ decision: 'allow' });
+    const r = await stop();
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('without Jira sync');
     expect(pendingState()).toEqual({});
-    expect(stop()).toEqual({ decision: 'allow' });
+    expect(await stop()).toEqual({ decision: 'allow' });
   });
 
-  it('loop guard: allows with an escalation after 3 blocks while stop_hook_active, leaving it pending', () => {
+  it('loop guard: allows with an escalation after 3 blocks while stop_hook_active, leaving it pending', async () => {
     draft();
-    for (let i = 0; i < 3; i += 1) expect(stop(true).decision).toBe('block');
-    const r = stop(true);
+    for (let i = 0; i < 3; i += 1) expect((await stop(true)).decision).toBe('block');
+    const r = await stop(true);
     expect(r.decision).toBe('allow');
     expect(r.escalation).toBe(`plan.yaml still invalid after 3 attempts: ${PLAN_DIR}/plan.yaml`);
     expect(pendingState()[`${PLAN_DIR}/plan.yaml`]).toBe(3);
   });
 
-  it('loop guard does not trigger without stop_hook_active', () => {
+  it('loop guard does not trigger without stop_hook_active', async () => {
     draft();
-    for (let i = 0; i < 5; i += 1) expect(stop(false).decision).toBe('block');
+    for (let i = 0; i < 5; i += 1) expect((await stop(false)).decision).toBe('block');
   });
 
-  it('a re-draft resets the block count', () => {
+  it('a re-draft resets the block count', async () => {
     draft();
-    for (let i = 0; i < 3; i += 1) stop(true);
+    for (let i = 0; i < 3; i += 1) await stop(true);
     draft();
     expect(pendingState()[`${PLAN_DIR}/plan.yaml`]).toBe(0);
-    expect(stop(true).decision).toBe('block');
+    expect((await stop(true)).decision).toBe('block');
   });
 });
 
 describe('end to end with the aidlc adapter', () => {
-  const config = () => ({ adapters: [ADAPTER], packs: [PACK], log: join(cwd, '.bep', 'events.jsonl') });
+  const config = () => ({ review: passReview, adapters: [ADAPTER], packs: [PACK], log: join(cwd, '.bep', 'events.jsonl') });
   const writePayload = () => ({
     cwd,
     tool_name: 'Write',

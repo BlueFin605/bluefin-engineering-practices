@@ -12,6 +12,7 @@ import { basename, dirname, join, parse } from 'node:path';
  * @property {'allow'|'block'} decision
  * @property {number} durationMs
  * @property {number} [tokens]
+ * @property {number} [costUsd] Reported cost of any model call made for this event.
  * @property {string} [escalation] Why a human or a stronger reviewer was needed.
  */
 

@@ -14,6 +14,8 @@ import { contextHandler, defaultHandlers } from './handlers.js';
  * @property {string[]} [profiles]
  * @property {string} [log]
  * @property {{site: string, credential: string}} [jira] Jira site and credential name for handlers that touch Jira.
+ * @property {import('./handlers.js').HandlerContext['review']} [review] Plan reviewer override (tests; defaults to `claude -p`).
+ * @property {number} [reviewTimeoutMs]
  * @property {Array<string|Adapter>} [adapters] Module paths (absolute) or adapter objects, after the core adapter.
  * @property {Record<string, (ctx: import('./handlers.js').HandlerContext) => HandlerResult | Promise<HandlerResult>>} [handlers] Overrides on top of the defaults.
  */
@@ -109,7 +111,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, stateDir, getPieces, jira: config.jira });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, stateDir, getPieces, jira: config.jira, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
@@ -121,6 +123,7 @@ export async function runHook(hookType, payload, config = {}) {
       decision: result.decision,
       durationMs: Math.round(performance.now() - started),
       ...(result.tokens !== undefined && { tokens: result.tokens }),
+      ...(result.costUsd !== undefined && { costUsd: result.costUsd }),
       ...(result.escalation !== undefined && { escalation: result.escalation }),
     });
     results.push(result);

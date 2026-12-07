@@ -15,6 +15,11 @@ async function readStdin() {
  * @param {string[]} argv CLI args after the script name.
  */
 export async function main(hookType, argv) {
+  // The plan reviewer's child claude sets BEP_REVIEWER=1; never run (or log) hooks inside it.
+  if (process.env.BEP_REVIEWER === '1') {
+    process.exitCode = 0;
+    return;
+  }
   try {
     const raw = await readStdin();
     const payload = raw.trim() ? JSON.parse(raw) : {};

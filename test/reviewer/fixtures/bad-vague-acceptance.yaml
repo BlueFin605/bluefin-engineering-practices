@@ -1,0 +1,23 @@
+project: DEMO
+initiative: init-csv-export
+spec: spec.md
+epic:
+  title: CSV export of widgets
+  description: Users can download all widgets as a CSV file from the API and the UI.
+stories:
+  - title: Export feature
+    scope: Make export work.
+    tasks:
+      - title: Build export
+        description: Do the export stuff on the backend and make it good.
+        files: [src/widgets/export.ts]
+        acceptance:
+          - Export works well
+          - It feels fast and is user-friendly
+        owner: claude
+      - title: Build the UI
+        description: Add the UI for export so it looks nice.
+        files: [src/ui/widget-list.tsx]
+        acceptance:
+          - The UI looks good
+        owner: claude
