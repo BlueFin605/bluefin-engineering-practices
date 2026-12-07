@@ -16,12 +16,15 @@ import { readJson, writeJsonAtomic } from '../../core/state.js';
  * @property {string} [stateFile] Adapter state file, resolved against the project dir. Default `.bep/aidlc-adapter.json`.
  * @property {string} [stage] Stage whose draft and approval are tracked. Default `delivery-planning`.
  * @property {string} [draftArtifact] File name of the draft inside the stage directory. Default `bolt-plan.md`.
+ * @property {() => number} [now] Clock (tests).
  *
  * @typedef {{event: string, data: Record<string, any>}} AdapterEvent
  * @typedef {{plans: Record<string, string>, approvals: Record<string, string>}} AdapterState
  */
 
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit']);
+/** With no cursor, an approve command still emits an approval this recent. */
+const RECENT_MS = 10 * 60 * 1000;
 const IS_WIN = process.platform === 'win32';
 
 /** @param {string} p */
@@ -164,11 +167,18 @@ export function createAdapter(options = {}) {
 
   /**
    * Scan every record's audit shards for approvals of the stage newer than the cursor.
+   *
+   * A record with no cursor (first run, deleted state, another project dir) is seeded with its
+   * newest approval and emits nothing, so history is never replayed. The exception is a matching
+   * approve command that just ran: then an approval from the last RECENT_MS still emits.
+   * The cursor value `''` means "seen, no approval yet": any later approval emits.
    * @param {string} cwd
    * @param {string} root
+   * @param {boolean} fromCommand True when an approve command for the stage just ran.
    * @returns {AdapterEvent[]}
    */
-  function scanApprovals(cwd, root) {
+  function scanApprovals(cwd, root, fromCommand) {
+    const now = options.now ? options.now() : Date.now();
     const rel = relativeTo(cwd);
     const statePath = slash(resolve(cwd, stateFile));
     const state = loadState(statePath);
@@ -179,6 +189,7 @@ export function createAdapter(options = {}) {
       for (const intent of subdirs(`${root}/spaces/${space}/intents`)) {
         const recordAbs = `${root}/spaces/${space}/intents/${intent}`;
         const recordDir = rel(recordAbs);
+        const seeded = typeof state.approvals[recordDir] === 'string';
         const cursor = Date.parse(state.approvals[recordDir] ?? '');
         /** @type {{ts: number, raw: string}|null} */
         let newest = null;
@@ -186,6 +197,10 @@ export function createAdapter(options = {}) {
         try {
           files = readdirSync(`${recordAbs}/audit`).filter((f) => f.endsWith('.md'));
         } catch {
+          if (!seeded) {
+            state.approvals[recordDir] = '';
+            changed = true;
+          }
           continue;
         }
         for (const file of files) {
@@ -204,11 +219,17 @@ export function createAdapter(options = {}) {
             if (!newest || ts > newest.ts) newest = { ts, raw: b.Timestamp };
           }
         }
-        if (newest) {
+        if (!seeded) {
+          state.approvals[recordDir] = newest?.raw ?? '';
+          changed = true;
+          if (!(fromCommand && newest && newest.ts >= now - RECENT_MS)) continue;
+        } else if (!newest) {
+          continue;
+        } else {
           state.approvals[recordDir] = newest.raw;
           changed = true;
-          events.push({ event: 'plan.approved', data: { recordDir, approvedAt: newest.raw, planYamlPath: `${recordDir}/inception/${stage}/plan.yaml` } });
         }
+        events.push({ event: 'plan.approved', data: { recordDir, approvedAt: newest.raw, planYamlPath: `${recordDir}/inception/${stage}/plan.yaml` } });
       }
     }
     if (changed) saveState(statePath, state, root);
@@ -228,12 +249,12 @@ export function createAdapter(options = {}) {
         const toolCwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
         const cwd = options.projectDir || opts?.projectDir || toolCwd;
         const root = slash(resolve(cwd, recordsRoot));
-        if (hookType === 'Stop') return scanApprovals(cwd, root);
+        if (hookType === 'Stop') return scanApprovals(cwd, root, false);
         if (hookType !== 'PostToolUse') return [];
         if (WRITE_TOOLS.has(payload.tool_name)) return mapDraft(payload, cwd, root, toolCwd);
         if (payload.tool_name === 'Bash') {
           const command = payload.tool_input?.command;
-          if (typeof command === 'string' && isApproveCommand(command, stage)) return scanApprovals(cwd, root);
+          if (typeof command === 'string' && isApproveCommand(command, stage)) return scanApprovals(cwd, root, true);
         }
         return [];
       } catch {

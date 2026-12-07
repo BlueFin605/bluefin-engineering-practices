@@ -11,6 +11,8 @@ Maps AI-DLC's Delivery Planning stage onto the neutral plan events.
 
 The audit shard is authoritative: an approve command the engine refused writes no row, so no event is raised.
 
+A record with no cursor (first run, deleted state file, another project directory) is seeded with its newest approval and raises nothing, so old approvals are never replayed. The one exception: right after a matching approve command, an approval from the last 10 minutes is still raised.
+
 ## Register
 
 Pass `--adapter adapters/aidlc/index.js` to the hook entry scripts (`stop.js`, `post-tool-use.js`).

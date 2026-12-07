@@ -31,7 +31,7 @@ Every loop-guard give-up and every deadline skip sets a top-level `systemMessage
 
 Data shapes from the AI-DLC adapter (`adapters/aidlc`): `plan.drafted {recordDir, planPath, planYamlPath, hash, changedFiles}`, `plan.approved {recordDir, approvedAt, planYamlPath}`.
 
-The default `plan.approved` handler reads `plan.yaml` (`data.planYamlPath`, else `<recordDir>/inception/delivery-planning/plan.yaml`) and moves its Jira tickets to `Ready` (dean tasks without `after` to `Waiting for Action`, dean tasks with `after` untouched). It needs the `jira` hook config (`--jira-config <json file>` with `--jira-config-path`, default `practices.jira`, or a `jira` key in `BEP_CONFIG`). Failures and missing config are logged as an escalation and never block.
+The default `plan.approved` handler reads `plan.yaml` (`data.planYamlPath`, else `<recordDir>/inception/delivery-planning/plan.yaml`) and moves its Jira tickets to `Ready` (dean tasks without `after` to `Waiting for Action`, dean tasks with `after` untouched). Only tickets still in `Backlog` move: a plan approved again mid-build never drags `In Progress` or `Done` work back; others are logged as skipped. Transitions are looked up per issue. It needs the `jira` hook config (`--jira-config <json file>` with `--jira-config-path`, default `practices.jira`, or a `jira` key in `BEP_CONFIG`). Failures and missing config are logged as an escalation and never block.
 
 ## pr.changed
 

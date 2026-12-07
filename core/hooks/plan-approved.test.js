@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseConfig } from './config.js';
 import { defaultHandlers } from './handlers.js';
-import { resetTransitionCache } from './plan-approved.js';
 
 const DIR = 'aidlc/spaces/default/intents/x/inception/delivery-planning';
 
@@ -39,7 +38,6 @@ const TRANSITIONS = [
 let cwd;
 beforeEach(() => {
   cwd = mkdtempSync(join(tmpdir(), 'bep-approved-'));
-  resetTransitionCache();
 });
 afterEach(() => rmSync(cwd, { recursive: true, force: true }));
 
@@ -48,8 +46,8 @@ const writePlan = (text = PLAN) => {
   writeFileSync(join(cwd, DIR, 'plan.yaml'), text);
 };
 
-/** Mock Jira: status per key, transitions list, call log. */
-function mockJira({ statuses = {}, transitions = TRANSITIONS } = {}) {
+/** Mock Jira: status per key, transitions list (or per-key lists), call log. */
+function mockJira({ statuses = {}, transitions = TRANSITIONS, transitionsByKey = {} } = {}) {
   /** @type {Array<{method: string, path: string, body?: any}>} */
   const calls = [];
   const fetch = async (url, init) => {
@@ -59,7 +57,7 @@ function mockJira({ statuses = {}, transitions = TRANSITIONS } = {}) {
     const json = (data) => ({ ok: true, status: 200, text: async () => JSON.stringify(data) });
     let m;
     if ((m = /\/issue\/([A-Z]+-\d+)\?fields=status/.exec(path))) return json({ fields: { status: { name: statuses[m[1]] ?? 'Backlog' } } });
-    if (method === 'GET' && /\/transitions$/.test(path)) return json({ transitions });
+    if (method === 'GET' && (m = /\/issue\/([A-Z]+-\d+)\/transitions$/.exec(path))) return json({ transitions: transitionsByKey[m[1]] ?? transitions });
     if (method === 'POST' && /\/transitions$/.test(path)) return { ok: true, status: 204, text: async () => '' };
     return { ok: false, status: 404, text: async () => '{}' };
   };
@@ -74,15 +72,49 @@ const approve = (jira, data = { recordDir: 'aidlc/spaces/default/intents/x' }) =
 const moved = (calls) => calls.filter((c) => c.method === 'POST').map((c) => c.path.match(/BEP-\d+/)[0] + ':' + c.body.transition.id);
 
 describe('plan.approved', () => {
-  it('moves claude work and its parents to Ready, caching transitions per project', async () => {
+  it('moves claude work and its parents to Ready, looking transitions up per issue', async () => {
     writePlan();
     const { fetch, calls } = mockJira();
     const r = await approve({ fetch });
     expect(r.decision).toBe('allow');
     expect(r.escalation).toBeUndefined();
     expect(moved(calls)).toEqual(expect.arrayContaining(['BEP-1:11', 'BEP-2:11', 'BEP-3:11', 'BEP-4:11']));
-    expect(calls.filter((c) => c.method === 'GET' && c.path.endsWith('/transitions'))).toHaveLength(1);
+    expect(calls.filter((c) => c.method === 'GET' && c.path.endsWith('/transitions'))).toHaveLength(moved(calls).length);
     expect(r.checks).toEqual(expect.arrayContaining([{ key: 'BEP-3', from: 'Backlog', to: 'Ready', ok: true }]));
+  });
+
+  it('uses each issue\'s own transition ids (workflows differ by issue type)', async () => {
+    writePlan();
+    const { fetch, calls } = mockJira({ transitionsByKey: { 'BEP-2': [{ id: '71', name: 'Ready', to: { name: 'Ready' } }] } });
+    await approve({ fetch });
+    expect(moved(calls)).toEqual(expect.arrayContaining(['BEP-2:71', 'BEP-3:11']));
+  });
+
+  it('never drags work that left Backlog back: In Progress and Done stay put', async () => {
+    writePlan();
+    const { fetch, calls } = mockJira({ statuses: { 'BEP-3': 'In Progress', 'BEP-4': 'Done', 'BEP-8': 'Ready' } });
+    const r = await approve({ fetch });
+    const keys = moved(calls).map((m) => m.split(':')[0]);
+    expect(keys).not.toContain('BEP-3');
+    expect(keys).not.toContain('BEP-4');
+    expect(keys).not.toContain('BEP-8');
+    expect(r.escalation).toBeUndefined();
+    expect(r.checks).toEqual(expect.arrayContaining([
+      { key: 'BEP-3', from: 'In Progress', to: 'Ready', ok: true, skipped: 'not in Backlog' },
+      { key: 'BEP-4', from: 'Done', to: 'Ready', ok: true, skipped: 'not in Backlog' },
+    ]));
+  });
+
+  it('stops before the hook deadline and says which tickets were not moved', async () => {
+    writePlan();
+    const { fetch, calls } = mockJira();
+    const r = await defaultHandlers['plan.approved']({
+      event: 'plan.approved', data: { recordDir: 'aidlc/spaces/default/intents/x' }, payload: {}, cwd, getPieces: () => [],
+      deadline: Date.now() + 1000, jira: { site: 'https://x.atlassian.net', credential: 'c', getAuth: () => 'Basic zzz', fetch },
+    });
+    expect(r.decision).toBe('allow');
+    expect(calls).toEqual([]);
+    expect(r.systemMessage).toContain('BEP-3');
   });
 
   it('leaves dean tasks with after, and their dean-only story, alone', async () => {
@@ -106,7 +138,7 @@ describe('plan.approved', () => {
     const { fetch, calls } = mockJira({ statuses: { 'BEP-3': 'Ready' } });
     const r = await approve({ fetch });
     expect(moved(calls).map((m) => m.split(':')[0])).not.toContain('BEP-3');
-    expect(r.checks).toEqual(expect.arrayContaining([{ key: 'BEP-3', from: 'Ready', to: 'Ready', ok: true }]));
+    expect(r.checks).toEqual(expect.arrayContaining([{ key: 'BEP-3', from: 'Ready', to: 'Ready', ok: true, skipped: 'already there' }]));
   });
 
   it('escalates, without throwing, when a target status is missing', async () => {

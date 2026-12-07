@@ -1,20 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
-import { createJiraClient } from '../jira/client.js';
+import { createJiraClient, DEFAULT_REQUEST_TIMEOUT_MS } from '../jira/client.js';
 import { getAuthHeader } from '../jira/credential.js';
 import { projectRoot } from '../state.js';
+import { remaining } from './limits.js';
 
+const BACKLOG = 'Backlog';
 const READY = 'Ready';
 const WAITING = 'Waiting for Action';
-
-/** Transition ids by target status name, per `site|project`, per process. @type {Map<string, Map<string, string>>} */
-const transitionCache = new Map();
-
-/** Clear the per-process transition cache (tests). */
-export function resetTransitionCache() {
-  transitionCache.clear();
-}
 
 /**
  * Work out the target status of every keyed plan item.
@@ -48,8 +42,10 @@ function planTargets(plan) {
 
 /**
  * plan.approved: move the plan's Jira tickets out of Backlog. Claude work goes to Ready; dean
- * tasks with no `after` go to Waiting for Action; dean tasks with `after` stay put. Never blocks:
- * approval already happened, so problems are returned as an escalation.
+ * tasks with no `after` go to Waiting for Action; dean tasks with `after` stay put. Only tickets
+ * still in Backlog move: a plan approved again mid-build, or a lost adapter cursor, must never drag
+ * In Progress or Done work back. Transitions are looked up per issue (workflows differ by issue
+ * type and status). Never blocks: approval already happened, so problems are an escalation.
  * @param {import('./handlers.js').HandlerContext} ctx
  * @returns {Promise<import('./handlers.js').HandlerResult>}
  */
@@ -82,29 +78,26 @@ export async function planApproved(ctx) {
   const { site, credential } = ctx.jira;
   const getAuth = ctx.jira.getAuth ?? (() => getAuthHeader(credential));
   const client = createJiraClient({ site, fetch: ctx.jira.fetch, getAuth });
-  /** @type {Array<{key: string, from?: string, to: string, ok: boolean, error?: string}>} */
+  /** @type {Array<{key: string, from?: string, to: string, ok: boolean, error?: string, skipped?: string}>} */
   const checks = [];
+  /** @type {string[]} */
+  const unvisited = [];
 
   for (const { key, to } of targets) {
+    // Three Jira calls per ticket: stop while there is still time to save and return.
+    if (remaining(ctx) < 3 * DEFAULT_REQUEST_TIMEOUT_MS) {
+      unvisited.push(key);
+      continue;
+    }
     /** @type {string|undefined} */
     let from;
     try {
       from = await client.getStatus(key);
-      if (from === to) {
-        checks.push({ key, from, to, ok: true });
+      if (from !== BACKLOG) {
+        checks.push({ key, from, to, ok: true, skipped: from === to ? 'already there' : `not in ${BACKLOG}` });
         continue;
       }
-      const cacheKey = `${site}|${key.split('-')[0]}`;
-      let ids = transitionCache.get(cacheKey);
-      if (!ids) {
-        ids = new Map();
-        for (const t of await client.getTransitions(key)) {
-          const name = t.to?.name;
-          if (name && !ids.has(name)) ids.set(name, t.id);
-        }
-        transitionCache.set(cacheKey, ids);
-      }
-      const id = ids.get(to);
+      const id = (await client.getTransitions(key)).find((t) => t.to?.name === to)?.id;
       if (!id) throw new Error(`no transition to "${to}" available`);
       await client.transition(key, id);
       checks.push({ key, from, to, ok: true });
@@ -116,8 +109,16 @@ export async function planApproved(ctx) {
   const failed = checks.filter((c) => !c.ok);
   /** @type {import('./handlers.js').HandlerResult} */
   const result = { decision: 'allow', checks };
+  /** @type {string[]} */
+  const problems = [];
   if (failed.length > 0) {
-    result.escalation = `could not move ${failed.length} ticket(s): ${failed.map((c) => `${c.key} -> ${c.to} (${c.error})`).join('; ')}`;
+    problems.push(`could not move ${failed.length} ticket(s): ${failed.map((c) => `${c.key} -> ${c.to} (${c.error})`).join('; ')}`);
   }
+  if (unvisited.length > 0) {
+    const why = `plan approved but the hook deadline was reached before moving ${unvisited.join(', ')}; move them out of ${BACKLOG} by hand`;
+    problems.push(why);
+    result.systemMessage = why;
+  }
+  if (problems.length > 0) result.escalation = problems.join('; ');
   return result;
 }

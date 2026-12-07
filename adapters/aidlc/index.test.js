@@ -115,8 +115,21 @@ describe('plan.drafted', () => {
   });
 });
 
+/** Write adapter state that has seen every fixture record with no approval yet (a steady-state install). */
+function seed(root = 'aidlc', file = statePath()) {
+  const approvals = Object.fromEntries(readdirSync(join(fixtures, 'shards')).map((i) => [`${root}/spaces/default/intents/${i}`, '']));
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ plans: {}, approvals }));
+}
+
+const SHARD = () => join(work, 'aidlc/spaces/default/intents', INTENT, 'audit', 'pj-000001-r01-aaaaaaaaaaaa.md');
+const appendApproval = (ts) => writeFileSync(SHARD(), `${readFileSync(SHARD(), 'utf8')}\n## Gate Approved\n**Timestamp**: ${ts}\n**Event**: GATE_APPROVED\n**Stage**: delivery-planning\n`);
+
 describe('plan.approved', () => {
-  beforeEach(() => installShards());
+  beforeEach(() => {
+    installShards();
+    seed();
+  });
 
   it.each(['bash-approve-bare', 'bash-approve-cd', 'bash-approve-bun', 'bash-approve-orchestrate-ts'])('emits for %s', (name) => {
     const events = run(adapter(), name);
@@ -129,8 +142,9 @@ describe('plan.approved', () => {
   });
 
   it.each(['bash-awaiting-approval', 'bash-rejected', 'bash-revised', 'bash-approve-other-stage', 'bash-unrelated'])('ignores %s', (name) => {
+    const before = readFileSync(statePath(), 'utf8');
     expect(run(adapter(), name)).toEqual([]);
-    expect(existsSync(statePath())).toBe(false);
+    expect(readFileSync(statePath(), 'utf8')).toBe(before);
   });
 
   it('carries planYamlPath for the stage directory', () => {
@@ -150,8 +164,7 @@ describe('plan.approved', () => {
   it('emits again when a newer row appears', () => {
     const a = adapter();
     run(a, 'bash-approve-bare');
-    const shard = join(work, 'aidlc/spaces/default/intents', INTENT, 'audit', 'pj-000001-r01-aaaaaaaaaaaa.md');
-    writeFileSync(shard, `${readFileSync(shard, 'utf8')}\n## Gate Approved\n**Timestamp**: 2026-11-28T01:00:00Z\n**Event**: GATE_APPROVED\n**Stage**: delivery-planning\n`);
+    appendApproval('2026-11-28T01:00:00Z');
     const events = run(a, 'bash-approve-bare');
     expect(events).toHaveLength(1);
     expect(events[0].data.approvedAt).toBe('2026-11-28T01:00:00Z');
@@ -160,8 +173,7 @@ describe('plan.approved', () => {
   it('emits nothing when the engine refused (command matches, no row)', () => {
     rmSync(join(work, 'aidlc'), { recursive: true, force: true });
     installShards('aidlc', '261126-sample-intent');
-    const shard = join(work, 'aidlc/spaces/default/intents', INTENT, 'audit', 'pj-000001-r01-aaaaaaaaaaaa.md');
-    writeFileSync(shard, readFileSync(shard, 'utf8').split('## Gate Approved').slice(0, 3).join('## Gate Approved'));
+    writeFileSync(SHARD(), readFileSync(SHARD(), 'utf8').split('## Gate Approved').slice(0, 3).join('## Gate Approved'));
     expect(run(adapter(), 'bash-approve-bare')).toEqual([]);
   });
 
@@ -182,6 +194,7 @@ describe('plan.approved', () => {
   it('uses a non-default recordsRoot', () => {
     rmSync(join(work, 'aidlc'), { recursive: true, force: true });
     installShards('docs/ai');
+    seed('docs/ai');
     expect(adapter().mapEvents('Stop', { cwd })).toEqual([]);
     const events = adapter({ recordsRoot: 'docs/ai' }).mapEvents('Stop', { cwd });
     expect(events.map((e) => e.data.recordDir).sort()).toEqual([
@@ -189,12 +202,49 @@ describe('plan.approved', () => {
       'docs/ai/spaces/default/intents/261127-second-intent',
     ]);
   });
+});
 
-  it('treats a corrupt state file as empty', () => {
+describe('plan.approved with no cursor (first run, lost state, other project dir)', () => {
+  beforeEach(() => installShards());
+  const at = (iso) => adapter({ now: () => Date.parse(iso) });
+
+  it('seeds every record from its newest approval on Stop and replays no history', () => {
+    const a = at('2026-12-08T00:00:00Z');
+    expect(a.mapEvents('Stop', { cwd })).toEqual([]);
+    expect(JSON.parse(readFileSync(statePath(), 'utf8')).approvals).toEqual({
+      [`aidlc/spaces/default/intents/${INTENT}`]: '2026-11-26T09:30:00Z',
+      'aidlc/spaces/default/intents/261127-second-intent': '2026-11-27T10:00:00Z',
+    });
+    appendApproval('2026-12-08T01:00:00Z');
+    const events = a.mapEvents('Stop', { cwd });
+    expect(events.map((e) => e.data.approvedAt)).toEqual(['2026-12-08T01:00:00Z']);
+  });
+
+  it('after an approve command, emits only approvals from the last 10 minutes', () => {
+    const events = run(at('2026-11-27T10:05:00Z'), 'bash-approve-bare');
+    expect(events.map((e) => e.data.recordDir)).toEqual(['aidlc/spaces/default/intents/261127-second-intent']);
+    expect(run(at('2026-11-27T10:05:00Z'), 'bash-approve-bare')).toEqual([]);
+  });
+
+  it('emits nothing for an approve command when every approval is old', () => {
+    expect(run(at('2026-12-08T00:00:00Z'), 'bash-approve-bare')).toEqual([]);
+  });
+
+  it('treats a corrupt state file as no cursor', () => {
     mkdirSync(join(work, '.bep'), { recursive: true });
     writeFileSync(statePath(), '{not json');
-    expect(run(adapter(), 'bash-approve-bare')).toHaveLength(2);
+    expect(run(at('2026-11-27T10:05:00Z'), 'bash-approve-bare')).toHaveLength(1);
     expect(JSON.parse(readFileSync(statePath(), 'utf8')).approvals).toBeTypeOf('object');
+  });
+
+  it('marks a record with no audit yet as seen, so its first approval later emits', () => {
+    const fresh = join(work, 'aidlc/spaces/default/intents/261208-new');
+    mkdirSync(fresh, { recursive: true });
+    const a = at('2026-12-08T00:00:00Z');
+    a.mapEvents('Stop', { cwd });
+    mkdirSync(join(fresh, 'audit'));
+    writeFileSync(join(fresh, 'audit', 'pj-1.md'), '## Gate Approved\n**Timestamp**: 2026-12-08T02:00:00Z\n**Event**: GATE_APPROVED\n**Stage**: delivery-planning\n');
+    expect(a.mapEvents('Stop', { cwd }).map((e) => e.data.recordDir)).toEqual(['aidlc/spaces/default/intents/261208-new']);
   });
 });
 
@@ -235,6 +285,7 @@ describe('end to end through runHook', () => {
     const log = join(work, 'logs', 'events.jsonl');
     const config = { adapters: [ADAPTER], log };
     const env = { BEP_AIDLC_STATE: join(work, '.bep', 'e2e.json') };
+    seed('aidlc', env.BEP_AIDLC_STATE);
     Object.assign(process.env, env);
     try {
       await runHook('PostToolUse', payload('write-bolt-plan'), config);
