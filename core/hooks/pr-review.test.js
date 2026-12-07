@@ -22,6 +22,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'bep-pr-')).replace(/\\/g, '/');
   state = join(root, '.bep');
   mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), '{}\n'); // path-scoped checks need a project dir
   for (const f of FILES) writeFileSync(join(root, f), 'x\n');
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));

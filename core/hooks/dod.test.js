@@ -32,7 +32,8 @@ beforeEach(() => {
   identify(work);
   git(['remote', 'add', 'origin', `${base}/origin.git`]);
   write('README.md', 'seed\n');
-  git(['add', 'README.md']);
+  write('package.json', '{}\n'); // checks are project checks: they need a package.json above the files
+  git(['add', 'README.md', 'package.json']);
   git(['commit', '-q', '-m', 'seed']);
   git(['push', '-q', '-u', 'origin', 'master']);
   git(['switch', '-q', '-c', 'feature/x']);
