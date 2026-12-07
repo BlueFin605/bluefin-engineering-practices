@@ -1,0 +1,229 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { defaultHandlers } from './handlers.js';
+import { collectChanges, defaultGit } from './dod.js';
+
+// Real git repos are slow on Windows, especially with submodules.
+vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
+
+let base;
+let work;
+let state;
+const git = (args, cwd = work) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8', windowsHide: true, stdio: 'pipe' });
+const write = (file, text, cwd = work) => {
+  mkdirSync(join(cwd, file, '..'), { recursive: true });
+  writeFileSync(join(cwd, file), text);
+};
+const identify = (cwd) => {
+  git(['config', 'user.email', 't@example.com'], cwd);
+  git(['config', 'user.name', 'T'], cwd);
+};
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), 'bep-dod-')).replace(/\\/g, '/');
+  work = `${base}/work`;
+  state = `${base}/state`;
+  git(['init', '-q', '--bare', `${base}/origin.git`], base);
+  mkdirSync(work);
+  git(['init', '-q', '-b', 'master'], work);
+  identify(work);
+  git(['remote', 'add', 'origin', `${base}/origin.git`]);
+  write('README.md', 'seed\n');
+  git(['add', 'README.md']);
+  git(['commit', '-q', '-m', 'seed']);
+  git(['push', '-q', '-u', 'origin', 'master']);
+  git(['switch', '-q', '-c', 'feature/x']);
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+const piece = (check, extra = {}) => ({ id: 'tests', events: ['task.closing'], paths: ['**/*.js'], check, body: '', file: 'tests.md', ...extra });
+const FAIL = 'node -e "process.exit(1)"';
+const PASS = 'node -e "process.exit(0)"';
+const stop = (pieces, { stopHookActive = false, ...extra } = {}) =>
+  defaultHandlers['task.closing']({ event: 'task.closing', data: { stopHookActive }, payload: {}, cwd: work, stateDir: state, getPieces: () => pieces, ...extra });
+const dod = () => JSON.parse(readFileSync(`${state}/dod.json`, 'utf8'));
+
+describe('Definition-of-Done gate', () => {
+  it('allows immediately when nothing changed, without loading pieces', async () => {
+    const getPieces = vi.fn(() => [piece(FAIL)]);
+    const r = await defaultHandlers['task.closing']({ event: 'task.closing', data: {}, payload: {}, cwd: work, stateDir: state, getPieces });
+    expect(r).toEqual({ decision: 'allow' });
+    expect(getPieces).not.toHaveBeenCalled();
+  });
+
+  it('skips directories that are not git repositories', async () => {
+    const plain = mkdtempSync(join(tmpdir(), 'bep-plain-')).replace(/\\/g, '/');
+    try {
+      const r = await defaultHandlers['task.closing']({ event: 'task.closing', data: {}, payload: {}, cwd: plain, stateDir: state, getPieces: () => [] });
+      expect(r).toEqual({ decision: 'allow' });
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks on a failing check and reports its output', async () => {
+    write('a.js', 'x\n');
+    const r = await stop([piece('node -e "console.log(\'boom-output\');process.exit(1)"')]);
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('Check failed (tests)');
+    expect(r.reason).toContain('boom-output');
+    expect(r.checks).toMatchObject([{ name: 'tests', exitCode: 1 }]);
+    expect(dod().blocks).toBe(1);
+  });
+
+  it('does not re-run checks when the diff hash equals the last passing hash', async () => {
+    const counter = `${base}/count.txt`;
+    const check = `node -e "require('fs').appendFileSync('${counter}','x')"`;
+    write('a.js', 'x\n');
+    expect((await stop([piece(check)])).decision).toBe('allow');
+    const second = await stop([piece(check)]);
+    expect(second.decision).toBe('allow');
+    expect(second.checks).toEqual([{ name: 'definition-of-done', skipped: 'unchanged since last passing run' }]);
+    expect(readFileSync(counter, 'utf8')).toBe('x');
+    write('a.js', 'changed\n');
+    await stop([piece(check)]);
+    expect(readFileSync(counter, 'utf8')).toBe('xx');
+  });
+
+  it('clears the block counter on a pass', async () => {
+    write('a.js', 'x\n');
+    await stop([piece(FAIL)]);
+    expect(dod().blocks).toBe(1);
+    expect((await stop([piece(PASS)])).decision).toBe('allow');
+    expect(dod()).toMatchObject({ blocks: 0, signature: null });
+  });
+
+  it('a different failure resets the counter', async () => {
+    write('a.js', 'x\n');
+    await stop([piece(FAIL)]);
+    await stop([piece(FAIL)]);
+    expect(dod().blocks).toBe(2);
+    await stop([piece(FAIL, { id: 'other' })]);
+    expect(dod().blocks).toBe(1);
+  });
+
+  it('escalates on the 3rd identical block when stop_hook_active', async () => {
+    write('a.js', 'x\n');
+    expect((await stop([piece(FAIL)])).decision).toBe('block');
+    expect((await stop([piece(FAIL)], { stopHookActive: true })).decision).toBe('block');
+    const third = await stop([piece(FAIL)], { stopHookActive: true });
+    expect(third.decision).toBe('allow');
+    expect(third.escalation).toBe('Definition of Done still failing after 3 attempts — stop and ask the human owner');
+    expect(third.reason).toBe(third.escalation);
+    expect(dod().blocks).toBe(0);
+  });
+
+  it('does not escalate without stop_hook_active, and the owner is configurable', async () => {
+    write('a.js', 'x\n');
+    for (let i = 0; i < 4; i += 1) expect((await stop([piece(FAIL)])).decision).toBe('block');
+    const r = await stop([piece(FAIL)], { stopHookActive: true, escalateTo: 'ping the team lead' });
+    expect(r.escalation).toBe('Definition of Done still failing after 3 attempts — stop and ping the team lead');
+  });
+
+  it('keeps the plan loop guard separate from the DoD counter', async () => {
+    write('a.js', 'x\n');
+    write('pending-plans.json', JSON.stringify({ pending: { 'missing/plan.yaml': 0 } }), state);
+    const r = await stop([piece(FAIL)]);
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('missing/plan.yaml is missing');
+    expect(r.reason).toContain('Check failed (tests)');
+    expect(JSON.parse(readFileSync(`${state}/pending-plans.json`, 'utf8')).pending['missing/plan.yaml']).toBe(1);
+    expect(dod().blocks).toBe(1);
+  });
+
+  describe('branch rule', () => {
+    it('blocks commits on master that are not on origin', async () => {
+      git(['switch', '-q', 'master']);
+      write('a.txt', 'x\n');
+      git(['add', 'a.txt']);
+      git(['commit', '-q', '-m', 'on master']);
+      const r = await stop([]);
+      expect(r.decision).toBe('block');
+      expect(r.reason).toContain('commits on master in (top repo) not on origin — move them to a feature branch');
+    });
+
+    it('allows the same commit on a feature branch', async () => {
+      write('a.txt', 'x\n');
+      git(['add', 'a.txt']);
+      git(['commit', '-q', '-m', 'on feature']);
+      expect((await stop([])).decision).toBe('allow');
+    });
+
+    it('does not block uncommitted changes on master', async () => {
+      git(['switch', '-q', 'master']);
+      write('a.txt', 'x\n');
+      expect((await stop([])).decision).toBe('allow');
+    });
+
+    it('allows master once the commits are pushed', async () => {
+      git(['switch', '-q', 'master']);
+      write('a.txt', 'x\n');
+      git(['add', 'a.txt']);
+      git(['commit', '-q', '-m', 'on master']);
+      git(['push', '-q']);
+      expect((await stop([])).decision).toBe('allow');
+    });
+  });
+
+  it('fails open with an escalation when git breaks mid-run', async () => {
+    write('a.js', 'x\n');
+    let calls = 0;
+    const flaky = (args, cwd) => {
+      calls += 1;
+      if (calls > 1) throw new Error('git exploded');
+      return defaultGit(args, cwd);
+    };
+    const r = await stop([piece(FAIL)], { git: flaky });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('Definition of Done skipped');
+  });
+});
+
+describe('submodules', () => {
+  beforeEach(() => {
+    const subOrigin = `${base}/sub-origin`;
+    mkdirSync(subOrigin);
+    git(['init', '-q', '-b', 'master'], subOrigin);
+    identify(subOrigin);
+    write('package.json', '{}\n', subOrigin);
+    git(['add', '.'], subOrigin);
+    git(['commit', '-q', '-m', 'sub seed'], subOrigin);
+    git(['submodule', 'add', '-q', subOrigin, 'libs/sub']);
+    identify(`${work}/libs/sub`);
+    git(['commit', '-q', '-m', 'add sub']);
+    git(['push', '-q', '-u', 'origin', 'feature/x']);
+  });
+
+  it('prefixes submodule files with the submodule path and ignores the pointer', () => {
+    write('libs/sub/src/a.js', 'x\n');
+    write('top.js', 'y\n');
+    const repos = collectChanges(defaultGit, work);
+    expect(repos.map((r) => [r.prefix, r.files])).toEqual([
+      ['', ['top.js']],
+      ['libs/sub', ['src/a.js']],
+    ]);
+  });
+
+  it('runs checks in the submodule package for its changed files', async () => {
+    write('libs/sub/src/a.js', 'x\n');
+    const r = await stop([piece(FAIL, { paths: ['libs/sub/**/*.js'] })]);
+    expect(r.decision).toBe('block');
+    expect(r.checks).toMatchObject([{ name: 'tests', dir: 'libs/sub' }]);
+    expect(existsSync(`${state}/dod.json`)).toBe(true);
+  });
+
+  it('blocks commits made on master inside a submodule', async () => {
+    const sub = `${work}/libs/sub`;
+    git(['switch', '-q', 'master'], sub);
+    git(['branch', '-q', '-u', 'origin/master'], sub);
+    write('x.txt', 'x\n', sub);
+    git(['add', 'x.txt'], sub);
+    git(['commit', '-q', '-m', 'on master'], sub);
+    const r = await stop([]);
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('commits on master in libs/sub not on origin');
+  });
+});

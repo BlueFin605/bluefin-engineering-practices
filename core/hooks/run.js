@@ -16,6 +16,9 @@ import { contextHandler, defaultHandlers } from './handlers.js';
  * @property {{site: string, credential: string}} [jira] Jira site and credential name for handlers that touch Jira.
  * @property {import('./handlers.js').HandlerContext['review']} [review] Plan reviewer override (tests; defaults to `claude -p`).
  * @property {number} [reviewTimeoutMs]
+ * @property {string} [escalateTo] Who the Definition-of-Done escalation tells the agent to ask; default "ask the human owner".
+ * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
+ * @property {number} [checkTimeoutMs]
  * @property {Array<string|Adapter>} [adapters] Module paths (absolute) or adapter objects, after the core adapter.
  * @property {Record<string, (ctx: import('./handlers.js').HandlerContext) => HandlerResult | Promise<HandlerResult>>} [handlers] Overrides on top of the defaults.
  */
@@ -111,7 +114,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, stateDir, getPieces, jira: config.jira, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, stateDir, getPieces, jira: config.jira, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };

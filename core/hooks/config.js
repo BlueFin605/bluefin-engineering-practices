@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
  * @property {string|undefined} log Absolute JSONL log file.
  * @property {string[]} adapters Absolute adapter module paths.
  * @property {{site: string, credential: string}|undefined} jira Jira site and credential name, when configured.
+ * @property {string|undefined} escalateTo Who a Definition-of-Done escalation tells the agent to ask (BEP_CONFIG `escalateTo`).
  */
 
 /** @param {string} v */
@@ -85,6 +86,7 @@ export function parseConfig(argv, env, cwd) {
   const abs = (/** @type {string[]} */ a) => a.map((p) => resolve(cwd, p));
   return {
     jira: resolveJira(cli, file, cwd),
+    escalateTo: typeof file.escalateTo === 'string' && file.escalateTo ? file.escalateTo : undefined,
     packs: abs(pick('pack')),
     profiles: abs(pick('profile')),
     log: abs(pick('log').slice(-1))[0],

@@ -9,6 +9,7 @@ import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { renderContext, selectPieces } from '../loader/index.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
 // practice-supplied check once more than one practice needs a Stop-time format check.
+import { runDod } from './dod.js';
 import { planApproved } from './plan-approved.js';
 import { syncPlan, toAdf } from '../../practices/work-breakdown/jira-sync.js';
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
@@ -38,6 +39,9 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>}} [jira] Jira site and credential name (fetch/getAuth are for tests).
  * @property {(input: {checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string}, opts: {timeoutMs: number}) => Promise<import('../reviewer.js').ReviewResult>} [review] Plan reviewer (injectable; defaults to `claude -p`).
  * @property {number} [reviewTimeoutMs] Reviewer timeout, default 100s (the Stop hook allows 120s).
+ * @property {string} [escalateTo] Who a Definition-of-Done escalation tells the agent to ask (default "ask the human owner").
+ * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
+ * @property {number} [checkTimeoutMs] Per-check timeout for the Definition-of-Done gate.
  * @property {() => import('../loader/index.js').Piece[]} getPieces Pieces from the configured pack and profile (loaded lazily, once).
  */
 
@@ -206,12 +210,10 @@ async function reviewPlanFile(ctx, path) {
  * task.closing: block while a pending plan.yaml is missing or invalid; once it is valid, sync it to
  * Jira, review it (skipped if unchanged since a passing review) and block on any must-fix finding
  * or an unavailable reviewer. All blocks share one loop guard.
- * TODO(BEP-22): the Definition-of-Done gate (run checks of matching pieces, block on failure)
- * is added here.
  * @param {HandlerContext} ctx
  * @returns {Promise<HandlerResult>}
  */
-async function taskClosing(ctx) {
+async function planClosing(ctx) {
   const pending = loadPending(ctx);
   const paths = Object.keys(pending);
   if (paths.length === 0) return { decision: 'allow' };
@@ -255,6 +257,30 @@ async function taskClosing(ctx) {
   if (checks.length > 0) result.checks = checks;
   if (tokens > 0) result.tokens = tokens;
   if (costUsd > 0) result.costUsd = costUsd;
+  if (escalations.length > 0) result.escalation = escalations.join('; ');
+  return result;
+}
+
+/**
+ * task.closing: the plan check and the Definition-of-Done gate, each with its own loop-guard
+ * counter. Any block wins and reasons are joined.
+ * @param {HandlerContext} ctx
+ * @returns {Promise<HandlerResult>}
+ */
+async function taskClosing(ctx) {
+  const plan = await planClosing(ctx);
+  const dod = await runDod(ctx);
+  const parts = [plan, dod];
+  const blocks = parts.filter((r) => r.decision === 'block');
+  /** @type {HandlerResult} */
+  const result = { decision: blocks.length > 0 ? 'block' : 'allow' };
+  if (blocks.length > 0) result.reason = blocks.map((r) => r.reason).join('\n\n');
+  else if (dod.reason) result.reason = dod.reason;
+  const checks = parts.flatMap((r) => r.checks ?? []);
+  if (checks.length > 0) result.checks = checks;
+  if (plan.tokens) result.tokens = plan.tokens;
+  if (plan.costUsd) result.costUsd = plan.costUsd;
+  const escalations = parts.map((r) => r.escalation).filter(Boolean);
   if (escalations.length > 0) result.escalation = escalations.join('; ');
   return result;
 }
