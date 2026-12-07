@@ -20,6 +20,17 @@ function write(dir, name, text) {
 const piece = (fm, body = 'Guidance.') => `---\n${fm}\n---\n${body}\n`;
 
 describe('parsePiece / loadPieces', () => {
+  it('skips markdown files without frontmatter (README)', () => {
+    write('pack', 'README.md', '# Pack\n\nNot a piece.\n');
+    write('pack', 'a.md', piece('id: a\nevents: [task.closing]'));
+    expect(loadPieces([join(root, 'pack')]).map((p) => p.id)).toEqual(['a']);
+  });
+
+  it('still throws for a file with invalid frontmatter', () => {
+    const f = write('pack', 'bad.md', '---\nid: x\n---\nbody\n');
+    expect(() => loadPieces([join(root, 'pack')])).toThrow(f);
+  });
+
   it('parses frontmatter, body and optional check', () => {
     const f = write('pack', 'a.md', piece('id: a\nevents: [task.closing]\npaths: ["**/*.ts"]\ncheck: npm run lint', 'Hello'));
     const [p] = loadPieces([join(root, 'pack')]);
@@ -47,7 +58,6 @@ describe('parsePiece / loadPieces', () => {
   });
 
   it.each([
-    ['no frontmatter', 'just text'],
     ['unterminated', '---\nid: a\nevents: [x]\n'],
     ['bad yaml', piece('id: [unclosed')],
     ['missing id', piece('events: [x]')],

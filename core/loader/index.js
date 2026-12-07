@@ -25,6 +25,8 @@ import { parse as parseYaml } from 'yaml';
 
 const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/;
 
+const HAS_FRONTMATTER = /^---[ \t]*\r?\n/;
+
 /**
  * Normalise a path to repo-relative forward-slash form.
  * @param {string} p
@@ -97,6 +99,7 @@ function findMarkdown(dir) {
 
 /**
  * Load every `*.md` piece under the given directories (recursive, in order).
+ * Markdown files that do not start with a `---` frontmatter block are skipped.
  * Missing directories are skipped. A malformed piece or a duplicate id throws.
  * @param {string[]} dirs
  * @returns {Piece[]}
@@ -114,7 +117,10 @@ export function loadPieces(dirs) {
       throw err;
     }
     for (const file of files) {
-      const piece = parsePiece(readFileSync(file, 'utf8'), file);
+      const text = readFileSync(file, 'utf8');
+      // Markdown without a leading frontmatter block (README, notes) is not a piece.
+      if (!HAS_FRONTMATTER.test(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)) continue;
+      const piece = parsePiece(text, file);
       if (seen.has(piece.id)) {
         throw new Error(`Duplicate piece id "${piece.id}" in ${file} (already defined in ${seen.get(piece.id)})`);
       }
