@@ -4,8 +4,10 @@ Maps AI-DLC's Delivery Planning stage onto the neutral plan events.
 
 | Event | Raised when | Data |
 |---|---|---|
-| `plan.drafted` | A `Write`/`Edit`/`MultiEdit` changes `<root>/spaces/*/intents/*/inception/<stage>/<draftArtifact>` and its content hash is new | `recordDir`, `planPath`, `hash`, `changedFiles` |
+| `plan.drafted` | A `Write`/`Edit`/`MultiEdit` changes `<root>/spaces/*/intents/*/inception/<stage>/<draftArtifact>` and its content hash is new | `recordDir`, `planPath`, `planYamlPath`, `hash`, `changedFiles` |
 | `plan.approved` | After an orchestrate `report --stage <stage> --result approved` Bash call, or on `Stop`, the record's audit shard has a `GATE_APPROVED` row for the stage (or listing it in `Approves Together`) newer than the stored cursor | `recordDir`, `approvedAt` |
+
+`planYamlPath` is where the plan's `plan.yaml` belongs: `plan.yaml` in the same directory as `planPath`, relative to the payload `cwd` with forward slashes.
 
 The audit shard is authoritative: an approve command the engine refused writes no row, so no event is raised.
 

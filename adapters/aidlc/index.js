@@ -204,7 +204,7 @@ export function createAdapter(options = {}) {
     if (state.plans[planPath] === hash) return [];
     state.plans[planPath] = hash;
     saveState(statePath, state, root);
-    return [{ event: 'plan.drafted', data: { recordDir, planPath, hash, changedFiles: [planPath] } }];
+    return [{ event: 'plan.drafted', data: { recordDir, planPath, planYamlPath: rel(`${dirname(abs)}/plan.yaml`), hash, changedFiles: [planPath] } }];
   }
 
   /**

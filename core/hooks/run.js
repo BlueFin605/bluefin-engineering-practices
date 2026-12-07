@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadPieces } from '../loader/index.js';
 import { appendLog, repoName } from '../log.js';
@@ -75,6 +76,7 @@ async function loadAdapter(a) {
 export async function runHook(hookType, payload, config = {}) {
   const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
   const repo = repoName(cwd);
+  const stateDir = config.log ? dirname(config.log) : join(cwd, '.bep');
   const handlers = { ...defaultHandlers, ...config.handlers };
   const log = (/** @type {object} */ entry) => {
     try {
@@ -106,7 +108,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, getPieces });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, stateDir, getPieces });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
