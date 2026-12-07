@@ -1,0 +1,105 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runChecks } from './index.js';
+
+let root;
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'gates-')));
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const piece = (over = {}) => ({ id: 'p', events: ['task.closing'], paths: [], body: '', file: 'p.md', ...over });
+const write = (rel, text = '{}') => {
+  const full = join(root, rel);
+  mkdirSync(join(full, '..'), { recursive: true });
+  writeFileSync(full, text);
+};
+
+describe('runChecks', () => {
+  it('allows with empty results when no checks apply', async () => {
+    write('package.json');
+    const r = await runChecks([piece()], ['a.js'], { root });
+    expect(r).toMatchObject({ decision: 'allow', results: [] });
+    const r2 = await runChecks([piece({ check: 'node -e "process.exit(1)"', paths: ['**/*.cs'] })], ['a.js'], { root });
+    expect(r2.results).toEqual([]);
+  });
+
+  it('allows when the check passes', async () => {
+    write('package.json');
+    const r = await runChecks([piece({ check: 'node -e "console.log(\'ok\')"' })], ['a.js'], { root });
+    expect(r.decision).toBe('allow');
+    expect(r.results).toHaveLength(1);
+    expect(r.results[0]).toMatchObject({ pieceId: 'p', exitCode: 0, timedOut: false, dir: root });
+    expect(r.results[0].output).toContain('ok');
+  });
+
+  it('blocks when the check fails and names command, dir and output', async () => {
+    write('package.json');
+    const cmd = 'node -e "console.error(\'boom\');process.exit(3)"';
+    const r = await runChecks([piece({ check: cmd })], ['a.js'], { root });
+    expect(r.decision).toBe('block');
+    expect(r.results[0].exitCode).toBe(3);
+    expect(r.reason).toContain(cmd);
+    expect(r.reason).toContain(root);
+    expect(r.reason).toContain('boom');
+  });
+
+  it('kills and blocks on timeout', async () => {
+    write('package.json');
+    const r = await runChecks([piece({ check: 'node -e "setTimeout(()=>{},60000)"' })], ['a.js'], { root, timeoutMs: 400 });
+    expect(r.decision).toBe('block');
+    expect(r.results[0].timedOut).toBe(true);
+    expect(r.reason).toContain('timed out');
+  });
+
+  it('resolves the nearest package.json dir, accepting absolute files', async () => {
+    write('package.json');
+    write('apps/web/package.json');
+    write('apps/web/src/deep/a.js', '');
+    write('other/b.js', '');
+    const r = await runChecks([piece({ check: 'node -e "0"' })], [join(root, 'apps/web/src/deep/a.js'), 'other/b.js'], { root });
+    expect(r.results.map((x) => x.dir).sort()).toEqual([root, join(root, 'apps/web')].sort());
+  });
+
+  it('resolves a directory containing a csproj', async () => {
+    write('svc/Svc.csproj', '<Project/>');
+    write('svc/Code/x.cs', '');
+    const r = await runChecks([piece({ check: 'node -e "0"' })], ['svc/Code/x.cs'], { root });
+    expect(r.results[0].dir).toBe(join(root, 'svc'));
+  });
+
+  it('stays within root when no project file exists', async () => {
+    write('x/a.js', '');
+    const r = await runChecks([piece({ check: 'node -e "0"' })], ['x/a.js'], { root });
+    expect(r.results[0].dir).toBe(root);
+  });
+
+  it('filters changed files by piece paths', async () => {
+    write('a/package.json');
+    write('b/package.json');
+    const r = await runChecks([piece({ check: 'node -e "0"', paths: ['a/**'] })], ['a/x.js', 'b/y.js'], { root });
+    expect(r.results.map((x) => x.dir)).toEqual([join(root, 'a')]);
+  });
+
+  it('de-dupes per (command, dir)', async () => {
+    write('package.json');
+    write('a.js', '');
+    const p1 = piece({ id: 'one', check: 'node -e "0"' });
+    const p2 = piece({ id: 'two', check: 'node -e "0"' });
+    const p3 = piece({ id: 'three', check: 'node -e "1-1"' });
+    const r = await runChecks([p1, p2, p3], ['a.js', 'b.js', 'c.js'], { root });
+    expect(r.results.map((x) => x.pieceId)).toEqual(['one', 'three']);
+  });
+
+  it('trims the reason to the last 60 lines', async () => {
+    write('package.json');
+    const cmd = 'node -e "for(let i=1;i<=200;i++)console.log(\'line\'+i);process.exit(1)"';
+    const r = await runChecks([piece({ check: cmd })], ['a.js'], { root });
+    expect(r.reason).toContain('line200');
+    expect(r.reason).toContain('line141');
+    expect(r.reason).not.toContain('line140\n');
+    expect(r.results[0].output).toContain('line1\n');
+  });
+});

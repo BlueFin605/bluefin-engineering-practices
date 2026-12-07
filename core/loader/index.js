@@ -143,6 +143,20 @@ export function selectPieces(pieces, { event, changedFiles = [] }) {
 }
 
 /**
+ * Changed files a piece applies to: those matching its `paths` globs, or all of
+ * them when the piece declares no paths.
+ * @param {Piece} piece
+ * @param {string[]} changedFiles Repo-relative changed files (backslashes tolerated).
+ * @returns {string[]} Normalised matching paths.
+ */
+export function matchFiles(piece, changedFiles) {
+  const files = changedFiles.map(normalizePath);
+  if (piece.paths.length === 0) return files;
+  const isMatch = picomatch(piece.paths, { dot: true });
+  return files.filter((f) => isMatch(f));
+}
+
+/**
  * Concatenate piece bodies with a short header each, for hook `additionalContext`.
  * @param {Piece[]} pieces
  * @returns {string}
