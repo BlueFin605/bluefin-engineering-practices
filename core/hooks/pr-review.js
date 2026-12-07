@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runChecks } from '../gates/index.js';
 import { renderContext, selectPieces } from '../loader/index.js';
 import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
+import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { defaultExec } from './core-adapter.js';
 import { defaultGit, runDod } from './dod.js';
 
@@ -28,23 +29,17 @@ const SEVERITIES = ['must-fix', 'should-fix', 'note'];
  */
 
 /** @param {HandlerContext} ctx */
-const stateFile = (ctx) => join(ctx.stateDir ?? join(ctx.cwd, '.bep'), 'pr-reviews.json');
+const stateFile = (ctx) => join(stateDirOf(ctx), 'pr-reviews.json');
 
 /** @param {HandlerContext} ctx @returns {Record<string, PrState>} */
 function loadState(ctx) {
-  try {
-    const raw = JSON.parse(readFileSync(stateFile(ctx), 'utf8'));
-    return raw?.reviews && typeof raw.reviews === 'object' && !Array.isArray(raw.reviews) ? raw.reviews : {};
-  } catch {
-    return {};
-  }
+  const raw = readJson(stateFile(ctx), {});
+  return raw?.reviews && typeof raw.reviews === 'object' && !Array.isArray(raw.reviews) ? raw.reviews : {};
 }
 
 /** @param {HandlerContext} ctx @param {Record<string, PrState>} reviews */
 function saveState(ctx, reviews) {
-  const file = stateFile(ctx);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ reviews }, null, 2) + '\n');
+  writeJsonAtomic(stateFile(ctx), { reviews });
 }
 
 /**

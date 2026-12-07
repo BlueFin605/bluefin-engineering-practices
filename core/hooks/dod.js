@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { runChecks } from '../gates/index.js';
 import { selectPieces } from '../loader/index.js';
+import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 
 /**
  * Definition-of-Done gate for `task.closing`: detect changes across the top repo and its
@@ -161,27 +162,22 @@ function summarise(/** @type {RepoChanges[]} */ repos) {
 }
 
 /** @param {import('./handlers.js').HandlerContext} ctx */
-const dodFile = (ctx, name = 'dod.json') => join(ctx.stateDir ?? join(ctx.cwd, '.bep'), name);
+const dodFile = (ctx, name = 'dod.json') => join(stateDirOf(ctx), name);
 
 /** @param {import('./handlers.js').HandlerContext} ctx @param {string} [name] @returns {{lastPassHash?: string, signature?: string|null, blocks: number}} */
 function loadState(ctx, name) {
-  try {
-    const raw = JSON.parse(readFileSync(dodFile(ctx, name), 'utf8'));
-    return {
-      lastPassHash: typeof raw.lastPassHash === 'string' ? raw.lastPassHash : undefined,
-      signature: typeof raw.signature === 'string' ? raw.signature : null,
-      blocks: Number.isInteger(raw.blocks) ? raw.blocks : 0,
-    };
-  } catch {
-    return { blocks: 0 };
-  }
+  const raw = readJson(dodFile(ctx, name), null);
+  if (!raw || typeof raw !== 'object') return { blocks: 0 };
+  return {
+    lastPassHash: typeof raw.lastPassHash === 'string' ? raw.lastPassHash : undefined,
+    signature: typeof raw.signature === 'string' ? raw.signature : null,
+    blocks: Number.isInteger(raw.blocks) ? raw.blocks : 0,
+  };
 }
 
 /** @param {import('./handlers.js').HandlerContext} ctx @param {object} state @param {string} [name] */
 function saveState(ctx, state, name) {
-  const file = dodFile(ctx, name);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(state, null, 2) + '\n');
+  writeJsonAtomic(dodFile(ctx, name), state);
 }
 
 /** Commits on a protected branch that are not on origin, per repo. @returns {string[]} violation messages */
@@ -203,7 +199,8 @@ function branchViolations(/** @type {GitRunner} */ git, /** @type {RepoChanges[]
 /**
  * Run the Definition-of-Done gate.
  *
- * By default it detects the local changes under `ctx.cwd` and runs the `task.closing` checks.
+ * By default it detects the local changes of the repo holding the project root (`ctx.projectDir`,
+ * else `ctx.cwd`) and its submodules, and runs the `task.closing` checks.
  * For a pull request pass `opts.repo` (a repo directory plus the PR's changed files, relative to
  * the repo root): the working tree is not consulted, the branch rule is skipped, and the cache
  * lives in its own `opts.stateFile`.
@@ -222,7 +219,7 @@ export async function runDod(ctx, opts = {}) {
       const root = resolve(git(['rev-parse', '--show-toplevel'], opts.repo.dir).trim());
       repos = [{ prefix: '', root, files: opts.repo.files.map(slash), branch: undefined }];
     } else {
-      repos = collectChanges(git, ctx.cwd);
+      repos = collectChanges(git, projectRoot(ctx));
     }
     if (!repos) return { decision: 'allow' };
     const top = repos[0].root;

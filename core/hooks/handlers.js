@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { createJiraClient } from '../jira/client.js';
 import { getAuthHeader } from '../jira/credential.js';
 import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { renderContext, selectPieces } from '../loader/index.js';
+import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
 // practice-supplied check once more than one practice needs a Stop-time format check.
 import { runDod } from './dod.js';
@@ -35,8 +36,9 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {string} event
  * @property {Record<string, any>} data Event data from the adapter.
  * @property {Record<string, any>} payload Raw hook payload.
- * @property {string} cwd
- * @property {string} [stateDir] Directory for hook state files (the log's directory, else `<cwd>/.bep`).
+ * @property {string} cwd Payload cwd (follows the session's `cd`).
+ * @property {string} [projectDir] Project directory (CLAUDE_PROJECT_DIR); state and relative event paths are anchored here, else to cwd.
+ * @property {string} [stateDir] Directory for hook state files (the log's directory, else `<project dir>/.bep`).
  * @property {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>}} [jira] Jira site and credential name (fetch/getAuth are for tests).
  * @property {(input: {checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string}, opts: {timeoutMs: number}) => Promise<import('../reviewer.js').ReviewResult>} [review] Plan reviewer (injectable; defaults to `claude -p`).
  * @property {number} [reviewTimeoutMs] Reviewer timeout, default 100s (the Stop hook allows 120s).
@@ -53,30 +55,34 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
 const MAX_PLAN_BLOCKS = 3;
 
 /** @param {HandlerContext} ctx @returns {string} */
-const pendingFile = (ctx) => join(ctx.stateDir ?? join(ctx.cwd, '.bep'), 'pending-plans.json');
+const pendingFile = (ctx) => join(stateDirOf(ctx), 'pending-plans.json');
+
+const slash = (/** @type {string} */ p) => p.replace(/\\/g, '/');
+
+/** Absolute, forward-slash path of a plan file named relative to the project root. @param {HandlerContext} ctx @param {string} p */
+const planKey = (ctx, p) => slash(resolve(projectRoot(ctx), p));
+
+/** A plan path for messages: relative to the project root when inside it. @param {HandlerContext} ctx @param {string} abs */
+function display(ctx, abs) {
+  const rel = relative(projectRoot(ctx), abs);
+  return rel && !rel.startsWith('..') && !isAbsolute(rel) ? slash(rel) : slash(abs);
+}
 
 /**
- * Pending plan.yaml files: path (relative to cwd, forward slashes) to consecutive block count.
- * A missing or corrupt file counts as empty.
+ * Pending plan.yaml files: absolute path (forward slashes) to consecutive block count. Older
+ * relative keys are resolved against the project root. A missing or corrupt file counts as empty.
  * @param {HandlerContext} ctx
  * @returns {Record<string, number>}
  */
 function loadPending(ctx) {
-  try {
-    const raw = JSON.parse(readFileSync(pendingFile(ctx), 'utf8'));
-    const pending = raw?.pending;
-    if (pending === null || typeof pending !== 'object' || Array.isArray(pending)) return {};
-    return Object.fromEntries(Object.entries(pending).map(([k, v]) => [k, Number.isInteger(v) ? v : 0]));
-  } catch {
-    return {};
-  }
+  const pending = readJson(pendingFile(ctx), {})?.pending;
+  if (pending === null || typeof pending !== 'object' || Array.isArray(pending)) return {};
+  return Object.fromEntries(Object.entries(pending).map(([k, v]) => [planKey(ctx, k), Number.isInteger(v) ? v : 0]));
 }
 
 /** @param {HandlerContext} ctx @param {Record<string, number>} pending */
 function savePending(ctx, pending) {
-  const file = pendingFile(ctx);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ pending }, null, 2) + '\n');
+  writeJsonAtomic(pendingFile(ctx), { pending });
 }
 
 /**
@@ -91,34 +97,28 @@ function planDrafted(ctx) {
   const target = planYamlPath ?? (typeof planPath === 'string' ? join(dirname(planPath), 'plan.yaml') : undefined);
   if (typeof target === 'string' && target) {
     const pending = loadPending(ctx);
-    pending[target.replaceAll('\\', '/')] = 0;
+    pending[planKey(ctx, target)] = 0;
     savePending(ctx, pending);
   }
   return result;
 }
 
 /** @param {HandlerContext} ctx */
-const reviewsFile = (ctx) => join(ctx.stateDir ?? join(ctx.cwd, '.bep'), 'reviews.json');
+const reviewsFile = (ctx) => join(stateDirOf(ctx), 'reviews.json');
 
 /**
- * Last reviewed state per plan: path to {hash, pass}. A missing or corrupt file counts as empty.
+ * Last reviewed state per plan: absolute path to {hash, pass}. A missing or corrupt file counts as empty.
  * @param {HandlerContext} ctx
  * @returns {Record<string, {hash: string, pass: boolean, findings?: import('../reviewer.js').Finding[]}>}
  */
 function loadReviews(ctx) {
-  try {
-    const raw = JSON.parse(readFileSync(reviewsFile(ctx), 'utf8'));
-    return raw?.reviews && typeof raw.reviews === 'object' && !Array.isArray(raw.reviews) ? raw.reviews : {};
-  } catch {
-    return {};
-  }
+  const raw = readJson(reviewsFile(ctx), {});
+  return raw?.reviews && typeof raw.reviews === 'object' && !Array.isArray(raw.reviews) ? raw.reviews : {};
 }
 
 /** @param {HandlerContext} ctx @param {Record<string, {hash: string, pass: boolean, findings?: import('../reviewer.js').Finding[]}>} reviews */
 function saveReviews(ctx, reviews) {
-  const file = reviewsFile(ctx);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ reviews }, null, 2) + '\n');
+  writeJsonAtomic(reviewsFile(ctx), { reviews });
 }
 
 /** @param {import('../reviewer.js').Finding[]} findings @param {boolean} pass @returns {string} */
@@ -136,11 +136,11 @@ function formatFindings(findings, pass) {
 /**
  * Sync, then review one structurally valid plan.yaml and post the verdict on its Epic.
  * @param {HandlerContext} ctx
- * @param {string} path plan.yaml path relative to cwd.
+ * @param {string} file Absolute plan.yaml path.
  * @returns {Promise<{block?: string, escalations: string[], tokens: number, costUsd: number, checks: unknown[]}>}
  */
-async function reviewPlanFile(ctx, path) {
-  const file = resolve(ctx.cwd, path);
+async function reviewPlanFile(ctx, file) {
+  const path = display(ctx, file);
   /** @type {string[]} */
   const escalations = [];
   /** @type {unknown[]} */
@@ -165,11 +165,11 @@ async function reviewPlanFile(ctx, path) {
   const planText = readFileSync(file, 'utf8');
   const hash = createHash('sha256').update(planText).digest('hex');
   const reviews = loadReviews(ctx);
-  if (reviews[path]?.hash === hash && reviews[path].pass) {
+  if (reviews[file]?.hash === hash && reviews[file].pass) {
     checks.push({ name: 'plan-review', skipped: 'unchanged since last passing review' });
     return out;
   }
-  const stored = reviews[path];
+  const stored = reviews[file];
   if (stored?.hash === hash && stored.pass === false && Array.isArray(stored.findings)) {
     // Unchanged since a failing review: re-block with the stored findings, no reviewer call.
     const storedMustFix = stored.findings.filter((f) => f.severity === 'must-fix');
@@ -181,7 +181,7 @@ async function reviewPlanFile(ctx, path) {
   const plan = parseYaml(planText);
   let spec;
   if (typeof plan?.spec === 'string') {
-    const specFile = resolve(ctx.cwd, plan.spec);
+    const specFile = resolve(projectRoot(ctx), plan.spec);
     if (existsSync(specFile)) spec = readFileSync(specFile, 'utf8');
   }
   const reviewer = ctx.review ?? claudeReview;
@@ -190,7 +190,7 @@ async function reviewPlanFile(ctx, path) {
     { timeoutMs: ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS },
   );
   if (!result.ok) {
-    reviews[path] = { hash, pass: false };
+    reviews[file] = { hash, pass: false };
     saveReviews(ctx, reviews);
     checks.push({ name: 'plan-review', ok: false, error: result.reason });
     return { ...out, block: `reviewer unavailable: ${result.reason}\n\nStop again to retry the plan review.` };
@@ -199,7 +199,7 @@ async function reviewPlanFile(ctx, path) {
   out.costUsd = result.costUsd ?? 0;
   const mustFix = result.findings.filter((f) => f.severity === 'must-fix');
   const pass = mustFix.length === 0;
-  reviews[path] = { hash, pass, findings: result.findings };
+  reviews[file] = { hash, pass, findings: result.findings };
   saveReviews(ctx, reviews);
   checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length });
 
@@ -236,28 +236,29 @@ async function planClosing(ctx) {
   const checks = [];
   let tokens = 0;
   let costUsd = 0;
-  for (const path of paths) {
-    const r = validatePlanFile(resolve(ctx.cwd, path));
-    const guarded = ctx.data.stopHookActive === true && pending[path] >= MAX_PLAN_BLOCKS;
+  for (const key of paths) {
+    const path = display(ctx, key);
+    const r = validatePlanFile(key);
+    const guarded = ctx.data.stopHookActive === true && pending[key] >= MAX_PLAN_BLOCKS;
     if (!r.ok && guarded) {
       escalations.push('plan.yaml still invalid after ' + MAX_PLAN_BLOCKS + ' attempts: ' + path);
     } else if (!r.ok) {
-      pending[path] += 1;
+      pending[key] += 1;
       const list = r.missing ? [path + ' does not exist'] : r.errors.map((e) => '- ' + e);
       reasons.push(path + ' is ' + (r.missing ? 'missing' : 'invalid') + ':\n' + list.join('\n') + '\n\nFix plan.yaml (see the work-breakdown practice) and stop again.');
     } else if (guarded) {
       escalations.push('plan review still failing after ' + MAX_PLAN_BLOCKS + ' attempts: ' + path);
     } else {
-      const rv = await reviewPlanFile(ctx, path);
+      const rv = await reviewPlanFile(ctx, key);
       escalations.push(...rv.escalations);
       checks.push(...rv.checks);
       tokens += rv.tokens;
       costUsd += rv.costUsd;
       if (rv.block) {
-        pending[path] += 1;
+        pending[key] += 1;
         reasons.push(rv.block);
       } else {
-        delete pending[path];
+        delete pending[key];
       }
     }
   }

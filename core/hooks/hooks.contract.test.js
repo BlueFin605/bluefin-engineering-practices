@@ -25,7 +25,7 @@ function run(script, input, args = [], env = {}) {
   const r = spawnSync(process.execPath, [script, ...args], {
     input,
     encoding: 'utf8',
-    env: { ...process.env, BEP_REVIEWER: '', ...env },
+    env: { ...process.env, BEP_REVIEWER: '', CLAUDE_PROJECT_DIR: '', ...env },
   });
   return { stdout: r.stdout, stderr: r.stderr, status: r.status };
 }

@@ -1,16 +1,19 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import picomatch from 'picomatch';
 import { tokenize } from '../../core/shell.js';
+import { readJson, writeJsonAtomic } from '../../core/state.js';
 
 /**
  * AI-DLC adapter: maps AI-DLC's Delivery Planning draft and approval onto the
  * neutral `plan.drafted` / `plan.approved` events. Load with `--adapter adapters/aidlc/index.js`.
  *
  * @typedef {object} AidlcOptions
- * @property {string} [recordsRoot] AI-DLC workspace root, resolved against the payload cwd. Default `aidlc`.
- * @property {string} [stateFile] Adapter state file, resolved against the payload cwd. Default `.bep/aidlc-adapter.json`.
+ * @property {string} [projectDir] Directory the records root, the state file and the event paths are anchored to
+ *   (CLAUDE_PROJECT_DIR). Default: the `projectDir` the hook runner passes, else the payload cwd.
+ * @property {string} [recordsRoot] AI-DLC workspace root, resolved against the project dir. Default `aidlc`.
+ * @property {string} [stateFile] Adapter state file, resolved against the project dir. Default `.bep/aidlc-adapter.json`.
  * @property {string} [stage] Stage whose draft and approval are tracked. Default `delivery-planning`.
  * @property {string} [draftArtifact] File name of the draft inside the stage directory. Default `bolt-plan.md`.
  *
@@ -110,22 +113,17 @@ export function createAdapter(options = {}) {
 
   /** @param {string} path @returns {AdapterState} */
   function loadState(path) {
-    try {
-      const raw = JSON.parse(readFileSync(path, 'utf8'));
-      return {
-        plans: isObject(raw?.plans) ? raw.plans : {},
-        approvals: isObject(raw?.approvals) ? raw.approvals : {},
-      };
-    } catch {
-      return { plans: {}, approvals: {} };
-    }
+    const raw = readJson(path, {});
+    return {
+      plans: isObject(raw?.plans) ? raw.plans : {},
+      approvals: isObject(raw?.approvals) ? raw.approvals : {},
+    };
   }
 
   /** @param {string} path @param {AdapterState} state @param {string} root */
   function saveState(path, state, root) {
     if (isUnder(slash(path), root)) return; // never write inside the AI-DLC records root
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`);
+    writeJsonAtomic(path, state);
   }
 
   /**
@@ -139,14 +137,15 @@ export function createAdapter(options = {}) {
 
   /**
    * @param {Record<string, any>} payload
-   * @param {string} cwd
+   * @param {string} cwd Project dir that event paths are relative to.
    * @param {string} root Normalised absolute records root.
+   * @param {string} toolCwd The payload cwd, for a relative tool file path.
    * @returns {AdapterEvent[]}
    */
-  function mapDraft(payload, cwd, root) {
+  function mapDraft(payload, cwd, root, toolCwd) {
     const filePath = payload.tool_input?.file_path;
     if (typeof filePath !== 'string' || !filePath) return [];
-    const abs = slash(/^[a-zA-Z]:[\\/]|^[\\/]/.test(filePath) ? filePath : resolve(cwd, filePath));
+    const abs = slash(/^[a-zA-Z]:[\\/]|^[\\/]/.test(filePath) ? filePath : resolve(toolCwd, filePath));
     if (!isUnder(abs, root)) return [];
     const rest = abs.slice(root.length + 1);
     if (!draftMatch(rest)) return [];
@@ -220,16 +219,18 @@ export function createAdapter(options = {}) {
     /**
      * @param {string} hookType `Stop` or `PostToolUse`.
      * @param {Record<string, any>} payload
+     * @param {{projectDir?: string}} [opts] `projectDir` from the hook runner (used when the options set none).
      * @returns {AdapterEvent[]}
      */
-    mapEvents(hookType, payload) {
+    mapEvents(hookType, payload, opts = {}) {
       try {
         if (!isObject(payload)) return [];
-        const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+        const toolCwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+        const cwd = options.projectDir || opts?.projectDir || toolCwd;
         const root = slash(resolve(cwd, recordsRoot));
         if (hookType === 'Stop') return scanApprovals(cwd, root);
         if (hookType !== 'PostToolUse') return [];
-        if (WRITE_TOOLS.has(payload.tool_name)) return mapDraft(payload, cwd, root);
+        if (WRITE_TOOLS.has(payload.tool_name)) return mapDraft(payload, cwd, root, toolCwd);
         if (payload.tool_name === 'Bash') {
           const command = payload.tool_input?.command;
           if (typeof command === 'string' && isApproveCommand(command, stage)) return scanApprovals(cwd, root);
@@ -243,20 +244,21 @@ export function createAdapter(options = {}) {
 }
 
 /**
- * Options from the environment: `BEP_AIDLC_ROOT`, `BEP_AIDLC_STATE`.
+ * Options from the environment: `BEP_AIDLC_ROOT`, `BEP_AIDLC_STATE`, `CLAUDE_PROJECT_DIR`.
  * @param {Record<string, string|undefined>} env
  * @returns {AidlcOptions}
  */
 export function optionsFromEnv(env) {
-  return { recordsRoot: env.BEP_AIDLC_ROOT || undefined, stateFile: env.BEP_AIDLC_STATE || undefined };
+  return { recordsRoot: env.BEP_AIDLC_ROOT || undefined, stateFile: env.BEP_AIDLC_STATE || undefined, projectDir: env.CLAUDE_PROJECT_DIR || undefined };
 }
 
 /**
  * Default adapter entry point used by `--adapter`: options come from the environment.
  * @param {string} hookType
  * @param {Record<string, any>} payload
+ * @param {{projectDir?: string}} [opts]
  * @returns {AdapterEvent[]}
  */
-export function mapEvents(hookType, payload) {
-  return createAdapter(optionsFromEnv(process.env)).mapEvents(hookType, payload);
+export function mapEvents(hookType, payload, opts) {
+  return createAdapter(optionsFromEnv(process.env)).mapEvents(hookType, payload, opts);
 }

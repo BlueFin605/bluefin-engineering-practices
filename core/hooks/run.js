@@ -7,12 +7,13 @@ import { contextHandler, defaultHandlers } from './handlers.js';
 
 /**
  * @typedef {import('./handlers.js').HandlerResult} HandlerResult
- * @typedef {{mapEvents: (hookType: string, payload: Record<string, any>, opts?: {exec?: import('./core-adapter.js').Exec}) => Array<{event: string, data: Record<string, any>}>}} Adapter
+ * @typedef {{mapEvents: (hookType: string, payload: Record<string, any>, opts?: {exec?: import('./core-adapter.js').Exec, projectDir?: string}) => Array<{event: string, data: Record<string, any>}>}} Adapter
  *
  * @typedef {object} RunConfig
  * @property {string[]} [packs]
  * @property {string[]} [profiles]
  * @property {string} [log]
+ * @property {string} [projectDir] Claude Code project directory (CLAUDE_PROJECT_DIR): anchors hook state and relative event paths; default the payload cwd.
  * @property {{site: string, credential: string}} [jira] Jira site and credential name for handlers that touch Jira.
  * @property {import('./handlers.js').HandlerContext['review']} [review] Plan reviewer override (tests; defaults to `claude -p`).
  * @property {number} [reviewTimeoutMs]
@@ -85,7 +86,8 @@ async function loadAdapter(a) {
 export async function runHook(hookType, payload, config = {}) {
   const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
   const repo = repoName(cwd);
-  const stateDir = config.log ? dirname(config.log) : join(cwd, '.bep');
+  const projectDir = config.projectDir || cwd;
+  const stateDir = config.log ? dirname(config.log) : join(projectDir, '.bep');
   const handlers = { ...defaultHandlers, ...config.handlers };
   const log = (/** @type {object} */ entry) => {
     try {
@@ -99,7 +101,7 @@ export async function runHook(hookType, payload, config = {}) {
   const events = [];
   try {
     const adapters = [{ mapEvents: coreMapEvents }, ...(await Promise.all((config.adapters ?? []).map(loadAdapter)))];
-    for (const a of adapters) events.push(...a.mapEvents(hookType, payload, { exec: config.exec }));
+    for (const a of adapters) events.push(...a.mapEvents(hookType, payload, { exec: config.exec, projectDir }));
   } catch (err) {
     process.stderr.write(`bep: adapter error: ${err.message}\n`);
     log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `adapter error: ${err.message}` });
@@ -117,7 +119,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, stateDir, getPieces, jira: config.jira, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, getPieces, jira: config.jira, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };

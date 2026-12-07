@@ -26,6 +26,7 @@ const ctx = (event, data = {}) => ({ event, data, payload: {}, cwd, stateDir: jo
 const draft = (data = { planPath: `${PLAN_DIR}/bolt-plan.md`, changedFiles: [`${PLAN_DIR}/bolt-plan.md`] }) =>
   defaultHandlers['plan.drafted'](ctx('plan.drafted', data));
 const stop = (stopHookActive = false) => defaultHandlers['task.closing'](ctx('task.closing', { stopHookActive }));
+const py = () => `${cwd}/${PLAN_DIR}/plan.yaml`;
 const pendingState = () => JSON.parse(readFileSync(join(cwd, '.bep', 'pending-plans.json'), 'utf8')).pending;
 const writePlanYaml = (text, dir = PLAN_DIR) => {
   mkdirSync(join(cwd, dir), { recursive: true });
@@ -37,12 +38,32 @@ describe('plan.drafted', () => {
     const r = draft();
     expect(r.decision).toBe('allow');
     expect(r.additionalContext).toContain('## Practice: work-breakdown');
-    expect(pendingState()).toEqual({ [`${PLAN_DIR}/plan.yaml`]: 0 });
+    expect(pendingState()).toEqual({ [py()]: 0 });
   });
 
   it('prefers data.planYamlPath', () => {
     draft({ planPath: 'a/bolt-plan.md', planYamlPath: 'b/plan.yaml', changedFiles: [] });
-    expect(Object.keys(pendingState())).toEqual(['b/plan.yaml']);
+    expect(Object.keys(pendingState())).toEqual([`${cwd}/b/plan.yaml`]);
+  });
+
+  it('anchors pending paths to projectDir, not the cwd of a cd into a submodule', async () => {
+    const sub = join(cwd, 'libs', 'sub').replace(/\\/g, '/');
+    mkdirSync(sub, { recursive: true });
+    const inSub = (event, data) => ({ ...ctx(event, data), cwd: sub, projectDir: cwd });
+    defaultHandlers['plan.drafted'](inSub('plan.drafted', { planPath: `${PLAN_DIR}/bolt-plan.md`, changedFiles: [] }));
+    expect(pendingState()).toEqual({ [py()]: 0 });
+    writePlanYaml(validPlan);
+    const r = await defaultHandlers['task.closing'](inSub('task.closing', { stopHookActive: false }));
+    expect(r.decision).toBe('allow');
+    expect(pendingState()).toEqual({});
+  });
+
+  it('reads older pending files keyed relative to the project root', async () => {
+    mkdirSync(join(cwd, '.bep'), { recursive: true });
+    writeFileSync(join(cwd, '.bep', 'pending-plans.json'), JSON.stringify({ pending: { [`${PLAN_DIR}/plan.yaml`]: 2 } }));
+    const r = await stop();
+    expect(r.reason).toContain(`${PLAN_DIR}/plan.yaml is missing`);
+    expect(pendingState()).toEqual({ [py()]: 3 });
   });
 });
 
@@ -60,7 +81,7 @@ describe('task.closing plan check', () => {
     expect(r.decision).toBe('block');
     expect(r.reason).toContain(`${PLAN_DIR}/plan.yaml is missing`);
     expect(r.reason).toContain('stop again');
-    expect(pendingState()[`${PLAN_DIR}/plan.yaml`]).toBe(1);
+    expect(pendingState()[py()]).toBe(1);
   });
 
   it('blocks with the errors when plan.yaml is invalid', async () => {
@@ -87,7 +108,7 @@ describe('task.closing plan check', () => {
     const r = await stop(true);
     expect(r.decision).toBe('allow');
     expect(r.escalation).toBe(`plan.yaml still invalid after 3 attempts: ${PLAN_DIR}/plan.yaml`);
-    expect(pendingState()[`${PLAN_DIR}/plan.yaml`]).toBe(3);
+    expect(pendingState()[py()]).toBe(3);
   });
 
   it('loop guard does not trigger without stop_hook_active', async () => {
@@ -99,7 +120,7 @@ describe('task.closing plan check', () => {
     draft();
     for (let i = 0; i < 3; i += 1) await stop(true);
     draft();
-    expect(pendingState()[`${PLAN_DIR}/plan.yaml`]).toBe(0);
+    expect(pendingState()[py()]).toBe(0);
     expect((await stop(true)).decision).toBe('block');
   });
 });
@@ -128,5 +149,23 @@ describe('end to end with the aidlc adapter', () => {
     const allowed = await runHook('Stop', { cwd }, config());
     expect(allowed.output).toBeNull();
     expect(existsSync(join(cwd, '.bep', 'events.jsonl'))).toBe(true);
+  });
+
+  it('after a cd into a submodule, keeps state, records and drafts anchored to projectDir', async () => {
+    const sub = join(cwd, 'libs', 'sub').replace(/\\/g, '/');
+    mkdirSync(sub, { recursive: true });
+    mkdirSync(join(cwd, PLAN_DIR), { recursive: true });
+    writeFileSync(join(cwd, PLAN_DIR, 'bolt-plan.md'), '# Bolt plan\n');
+    const cfg = { review: passReview, adapters: [ADAPTER], packs: [PACK], projectDir: cwd };
+
+    const post = await runHook('PostToolUse', { ...writePayload(), cwd: sub }, cfg);
+    expect(post.output.hookSpecificOutput.additionalContext).toContain('work-breakdown');
+    expect(existsSync(join(cwd, '.bep', 'pending-plans.json'))).toBe(true);
+    expect(existsSync(join(cwd, '.bep', 'aidlc-adapter.json'))).toBe(true);
+    expect(existsSync(join(sub, '.bep'))).toBe(false);
+
+    writePlanYaml(validPlan);
+    const allowed = await runHook('Stop', { cwd: sub }, cfg);
+    expect(allowed.output).toBeNull();
   });
 });

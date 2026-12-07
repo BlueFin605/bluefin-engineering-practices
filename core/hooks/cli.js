@@ -23,7 +23,7 @@ export async function main(hookType, argv) {
   try {
     const raw = await readStdin();
     const payload = raw.trim() ? JSON.parse(raw) : {};
-    const config = parseConfig(argv, process.env, payload.cwd || process.cwd());
+    const config = parseConfig(argv, process.env, process.env.CLAUDE_PROJECT_DIR || payload.cwd || process.cwd());
     const { output } = await runHook(hookType, payload, config);
     if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch (err) {

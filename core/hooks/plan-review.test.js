@@ -56,6 +56,7 @@ const stop = (review, jira, extra = {}) =>
     jira: jira && { site: 'https://x.atlassian.net', credential: 'c', getAuth: () => 'Basic zzz', fetch: jira.fetch },
     ...extra,
   });
+const abs = (p) => `${cwd}/${p}`;
 const pending = () => JSON.parse(readFileSync(join(cwd, '.bep', 'pending-plans.json'), 'utf8')).pending;
 const comments = (jira) => jira.calls.filter((c) => /\/comment$/.test(c.path));
 
@@ -83,7 +84,7 @@ describe('plan review in task.closing', () => {
     expect(r.reason).toContain('AC is vague');
     expect(r.reason).toContain('add a docs task');
     expect(JSON.stringify(comments(jira)[0].body)).toContain('Plan review: FAIL');
-    expect(pending()[PLAN]).toBe(1);
+    expect(pending()[abs(PLAN)]).toBe(1);
   });
 
   it('does not review again when the plan is unchanged since a passing review', async () => {
@@ -119,7 +120,7 @@ describe('plan review in task.closing', () => {
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('reviewer unavailable: timed out after 100s');
     expect(comments(jira)).toHaveLength(0);
-    expect(pending()[PLAN]).toBe(1);
+    expect(pending()[abs(PLAN)]).toBe(1);
   });
 
   it('shares the loop guard: allows with an escalation after 3 blocks while stop_hook_active', async () => {
@@ -137,7 +138,7 @@ describe('plan review in task.closing', () => {
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('Jira sync');
     expect(rv.seen.calls).toBe(0);
-    expect(pending()[PLAN]).toBe(1);
+    expect(pending()[abs(PLAN)]).toBe(1);
   });
 
   it('reviews without Jira config and escalates that sync was skipped', async () => {

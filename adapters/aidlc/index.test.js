@@ -99,6 +99,20 @@ describe('plan.drafted', () => {
     expect(run(a, 'write-bolt-plan')).toHaveLength(1);
     expect(existsSync(join(work, 'aidlc', 'state.json'))).toBe(false);
   });
+
+  it.each([
+    ['the projectDir option', (p) => adapter({ projectDir: cwd }).mapEvents('PostToolUse', p)],
+    ['the runner projectDir', (p) => adapter().mapEvents('PostToolUse', p, { projectDir: cwd })],
+  ])('anchors records, state and paths to %s when the session cd-ed into a submodule', (_, map) => {
+    writePlan();
+    const sub = join(work, 'libs', 'sub');
+    mkdirSync(sub, { recursive: true });
+    const p = { ...payload('write-bolt-plan'), cwd: sub.replace(/\\/g, '/') };
+    const events = map(p);
+    expect(events.map((e) => e.data.planYamlPath)).toEqual([`${PLAN_DIR}/plan.yaml`]);
+    expect(existsSync(statePath())).toBe(true);
+    expect(existsSync(join(sub, '.bep'))).toBe(false);
+  });
 });
 
 describe('plan.approved', () => {

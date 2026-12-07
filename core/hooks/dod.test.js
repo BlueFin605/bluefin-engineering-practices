@@ -131,7 +131,7 @@ describe('Definition-of-Done gate', () => {
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('missing/plan.yaml is missing');
     expect(r.reason).toContain('Check failed (tests)');
-    expect(JSON.parse(readFileSync(`${state}/pending-plans.json`, 'utf8')).pending['missing/plan.yaml']).toBe(1);
+    expect(JSON.parse(readFileSync(`${state}/pending-plans.json`, 'utf8')).pending[`${work}/missing/plan.yaml`]).toBe(1);
     expect(dod().blocks).toBe(1);
   });
 
@@ -196,6 +196,13 @@ describe('submodules', () => {
     identify(`${work}/libs/sub`);
     git(['commit', '-q', '-m', 'add sub']);
     git(['push', '-q', '-u', 'origin', 'feature/x']);
+  });
+
+  it('checks the whole project from projectDir when the session cd-ed into a submodule', async () => {
+    write('top.js', 'y\n');
+    const r = await stop([piece(FAIL)], { cwd: `${work}/libs/sub`, projectDir: work });
+    expect(r.decision).toBe('block');
+    expect(r.checks).toMatchObject([{ name: 'tests', dir: '.' }]);
   });
 
   it('prefixes submodule files with the submodule path and ignores the pointer', () => {

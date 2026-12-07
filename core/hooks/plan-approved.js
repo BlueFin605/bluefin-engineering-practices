@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { createJiraClient } from '../jira/client.js';
 import { getAuthHeader } from '../jira/credential.js';
+import { projectRoot } from '../state.js';
 
 const READY = 'Ready';
 const WAITING = 'Waiting for Action';
@@ -60,7 +61,7 @@ export async function planApproved(ctx) {
       ? join(recordDir, 'inception', 'delivery-planning', 'plan.yaml')
       : undefined;
   if (!rel) return { decision: 'allow', escalation: 'plan approved but the event has no plan.yaml location' };
-  const file = resolve(ctx.cwd, rel);
+  const file = resolve(projectRoot(ctx), rel);
   /** @type {any} */
   let plan = null;
   if (existsSync(file)) {
