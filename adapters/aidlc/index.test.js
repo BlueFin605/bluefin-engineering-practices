@@ -119,6 +119,14 @@ describe('plan.approved', () => {
     expect(existsSync(statePath())).toBe(false);
   });
 
+  it('carries planYamlPath for the stage directory', () => {
+    const events = run(adapter(), 'bash-approve-bare');
+    expect(events.map((e) => e.data.planYamlPath).sort()).toEqual([
+      `aidlc/spaces/default/intents/${INTENT}/inception/delivery-planning/plan.yaml`,
+      'aidlc/spaces/default/intents/261127-second-intent/inception/delivery-planning/plan.yaml',
+    ]);
+  });
+
   it('advances the cursor: a second approve with no new row emits nothing', () => {
     const a = adapter();
     expect(run(a, 'bash-approve-bare')).toHaveLength(2);
@@ -148,7 +156,7 @@ describe('plan.approved', () => {
     installShards('aidlc', '261127-second-intent');
     const events = run(adapter(), 'bash-approve-bare');
     expect(events).toHaveLength(1);
-    expect(events[0].data).toEqual({ recordDir: 'aidlc/spaces/default/intents/261127-second-intent', approvedAt: '2026-11-27T10:00:00Z' });
+    expect(events[0].data).toEqual({ recordDir: 'aidlc/spaces/default/intents/261127-second-intent', approvedAt: '2026-11-27T10:00:00Z', planYamlPath: 'aidlc/spaces/default/intents/261127-second-intent/inception/delivery-planning/plan.yaml' });
   });
 
   it('reconciles on Stop without a command', () => {

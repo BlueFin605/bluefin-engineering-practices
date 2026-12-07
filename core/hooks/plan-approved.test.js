@@ -1,0 +1,177 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parseConfig } from './config.js';
+import { defaultHandlers } from './handlers.js';
+import { resetTransitionCache } from './plan-approved.js';
+
+const DIR = 'aidlc/spaces/default/intents/x/inception/delivery-planning';
+
+const PLAN = `project: BEP
+initiative: init-x
+spec: s.md
+epic: { title: E, description: d, key: BEP-1 }
+stories:
+  - title: S1
+    scope: s
+    key: BEP-2
+    tasks:
+      - { title: A, description: d, files: [], acceptance: [a], owner: claude, key: BEP-3 }
+      - { title: B, description: d, files: [], acceptance: [a], owner: claude, key: BEP-4, after: A }
+  - title: S2
+    scope: s
+    key: BEP-5
+    tasks:
+      - { title: Merge, description: d, files: [], acceptance: [a], owner: dean, key: BEP-6, after: BEP-4 }
+  - title: S3
+    scope: s
+    key: BEP-7
+    tasks:
+      - { title: Creds, description: d, files: [], acceptance: [a], owner: dean, key: BEP-8 }
+`;
+
+const TRANSITIONS = [
+  { id: '11', name: 'Ready', to: { name: 'Ready' } },
+  { id: '12', name: 'Wait', to: { name: 'Waiting for Action' } },
+];
+
+let cwd;
+beforeEach(() => {
+  cwd = mkdtempSync(join(tmpdir(), 'bep-approved-'));
+  resetTransitionCache();
+});
+afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+
+const writePlan = (text = PLAN) => {
+  mkdirSync(join(cwd, DIR), { recursive: true });
+  writeFileSync(join(cwd, DIR, 'plan.yaml'), text);
+};
+
+/** Mock Jira: status per key, transitions list, call log. */
+function mockJira({ statuses = {}, transitions = TRANSITIONS } = {}) {
+  /** @type {Array<{method: string, path: string, body?: any}>} */
+  const calls = [];
+  const fetch = async (url, init) => {
+    const path = new URL(url).pathname + new URL(url).search;
+    const method = init.method;
+    calls.push({ method, path, body: init.body ? JSON.parse(init.body) : undefined });
+    const json = (data) => ({ ok: true, status: 200, text: async () => JSON.stringify(data) });
+    let m;
+    if ((m = /\/issue\/([A-Z]+-\d+)\?fields=status/.exec(path))) return json({ fields: { status: { name: statuses[m[1]] ?? 'Backlog' } } });
+    if (method === 'GET' && /\/transitions$/.test(path)) return json({ transitions });
+    if (method === 'POST' && /\/transitions$/.test(path)) return { ok: true, status: 204, text: async () => '' };
+    return { ok: false, status: 404, text: async () => '{}' };
+  };
+  return { fetch, calls };
+}
+
+const approve = (jira, data = { recordDir: 'aidlc/spaces/default/intents/x' }) =>
+  defaultHandlers['plan.approved']({
+    event: 'plan.approved', data, payload: {}, cwd, stateDir: join(cwd, '.bep'), getPieces: () => [],
+    jira: jira && { site: 'https://x.atlassian.net', credential: 'c', getAuth: () => 'Basic zzz', ...jira },
+  });
+const moved = (calls) => calls.filter((c) => c.method === 'POST').map((c) => c.path.match(/BEP-\d+/)[0] + ':' + c.body.transition.id);
+
+describe('plan.approved', () => {
+  it('moves claude work and its parents to Ready, caching transitions per project', async () => {
+    writePlan();
+    const { fetch, calls } = mockJira();
+    const r = await approve({ fetch });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toBeUndefined();
+    expect(moved(calls)).toEqual(expect.arrayContaining(['BEP-1:11', 'BEP-2:11', 'BEP-3:11', 'BEP-4:11']));
+    expect(calls.filter((c) => c.method === 'GET' && c.path.endsWith('/transitions'))).toHaveLength(1);
+    expect(r.checks).toEqual(expect.arrayContaining([{ key: 'BEP-3', from: 'Backlog', to: 'Ready', ok: true }]));
+  });
+
+  it('leaves dean tasks with after, and their dean-only story, alone', async () => {
+    writePlan();
+    const { fetch, calls } = mockJira();
+    await approve({ fetch });
+    const keys = moved(calls).map((m) => m.split(':')[0]);
+    expect(keys).not.toContain('BEP-6');
+    expect(keys).not.toContain('BEP-5');
+  });
+
+  it('moves a dean task without after, and its dean-only story, to Waiting for Action', async () => {
+    writePlan();
+    const { fetch, calls } = mockJira();
+    await approve({ fetch });
+    expect(moved(calls)).toEqual(expect.arrayContaining(['BEP-8:12', 'BEP-7:12']));
+  });
+
+  it('skips an issue already in the target status', async () => {
+    writePlan();
+    const { fetch, calls } = mockJira({ statuses: { 'BEP-3': 'Ready' } });
+    const r = await approve({ fetch });
+    expect(moved(calls).map((m) => m.split(':')[0])).not.toContain('BEP-3');
+    expect(r.checks).toEqual(expect.arrayContaining([{ key: 'BEP-3', from: 'Ready', to: 'Ready', ok: true }]));
+  });
+
+  it('escalates, without throwing, when a target status is missing', async () => {
+    writePlan();
+    const { fetch } = mockJira({ transitions: [TRANSITIONS[1]] });
+    const r = await approve({ fetch });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('BEP-3 -> Ready');
+    expect(r.checks.filter((c) => !c.ok).length).toBeGreaterThan(0);
+    expect(r.checks).toEqual(expect.arrayContaining([{ key: 'BEP-8', from: 'Backlog', to: 'Waiting for Action', ok: true }]));
+  });
+
+  it('uses data.planYamlPath when given', async () => {
+    mkdirSync(join(cwd, 'elsewhere'), { recursive: true });
+    writeFileSync(join(cwd, 'elsewhere', 'plan.yaml'), PLAN);
+    const { fetch, calls } = mockJira();
+    await approve({ fetch }, { planYamlPath: 'elsewhere/plan.yaml' });
+    expect(moved(calls)).toContain('BEP-3:11');
+  });
+
+  it('escalates when plan.yaml is missing or has no keys', async () => {
+    const { fetch, calls } = mockJira();
+    const missing = await approve({ fetch });
+    expect(missing.escalation).toContain('run the sync first');
+    writePlan(PLAN.replace(/, key: BEP-\d+/g, '').replace(/ {4}key: BEP-\d+\n/g, ''));
+    const unkeyed = await approve({ fetch });
+    expect(unkeyed.decision).toBe('allow');
+    expect(unkeyed.escalation).toContain('run the sync first');
+    expect(calls).toEqual([]);
+  });
+
+  it('escalates when Jira is not configured', async () => {
+    writePlan();
+    const r = await defaultHandlers['plan.approved']({
+      event: 'plan.approved', data: { recordDir: 'aidlc/spaces/default/intents/x' }, payload: {}, cwd, getPieces: () => [],
+    });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('Jira is not configured');
+  });
+});
+
+describe('--jira-config', () => {
+  const write = (obj) => {
+    writeFileSync(join(cwd, 'cfg.json'), JSON.stringify(obj));
+  };
+
+  it('reads practices.jira by default', () => {
+    write({ practices: { jira: { site: 'https://x.atlassian.net', credential: 'c' } } });
+    expect(parseConfig(['--jira-config', 'cfg.json'], {}, cwd).jira).toEqual({ site: 'https://x.atlassian.net', credential: 'c' });
+  });
+
+  it('honours --jira-config-path', () => {
+    write({ a: { b: { site: 's', credential: 'c' } } });
+    expect(parseConfig(['--jira-config=cfg.json', '--jira-config-path', 'a.b'], {}, cwd).jira).toEqual({ site: 's', credential: 'c' });
+  });
+
+  it('reads a jira key from BEP_CONFIG', () => {
+    write({ jira: { site: 's', credential: 'c' } });
+    expect(parseConfig([], { BEP_CONFIG: 'cfg.json' }, cwd).jira).toEqual({ site: 's', credential: 'c' });
+  });
+
+  it('is undefined when unset, and throws on a bad block or file', () => {
+    expect(parseConfig([], {}, cwd).jira).toBeUndefined();
+    write({ practices: { jira: { site: 's' } } });
+    expect(() => parseConfig(['--jira-config', 'cfg.json'], {}, cwd)).toThrow(/site.*credential/);
+    expect(() => parseConfig(['--jira-config', 'nope.json'], {}, cwd)).toThrow(/cannot read jira config/);
+  });
+});

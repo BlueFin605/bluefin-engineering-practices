@@ -13,6 +13,7 @@ import { contextHandler, defaultHandlers } from './handlers.js';
  * @property {string[]} [packs]
  * @property {string[]} [profiles]
  * @property {string} [log]
+ * @property {{site: string, credential: string}} [jira] Jira site and credential name for handlers that touch Jira.
  * @property {Array<string|Adapter>} [adapters] Module paths (absolute) or adapter objects, after the core adapter.
  * @property {Record<string, (ctx: import('./handlers.js').HandlerContext) => HandlerResult | Promise<HandlerResult>>} [handlers] Overrides on top of the defaults.
  */
@@ -108,7 +109,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, stateDir, getPieces });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, stateDir, getPieces, jira: config.jira });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };

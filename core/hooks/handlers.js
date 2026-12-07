@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { renderContext, selectPieces } from '../loader/index.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
 // practice-supplied check once more than one practice needs a Stop-time format check.
+import { planApproved } from './plan-approved.js';
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
 
 /**
@@ -24,6 +25,7 @@ import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
  * @property {Record<string, any>} payload Raw hook payload.
  * @property {string} cwd
  * @property {string} [stateDir] Directory for hook state files (the log's directory, else `<cwd>/.bep`).
+ * @property {{site: string, credential: string, fetch?: typeof fetch, getAuth?: () => string | Promise<string>}} [jira] Jira site and credential name (fetch/getAuth are for tests).
  * @property {() => import('../loader/index.js').Piece[]} getPieces Pieces from the configured pack and profile (loaded lazily, once).
  */
 
@@ -114,6 +116,7 @@ function taskClosing(ctx) {
  */
 export const defaultHandlers = {
   'plan.drafted': planDrafted,
+  'plan.approved': planApproved,
   'task.closing': taskClosing,
 };
 

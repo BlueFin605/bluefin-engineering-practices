@@ -252,7 +252,7 @@ export function createAdapter(options = {}) {
         if (newest) {
           state.approvals[recordDir] = newest.raw;
           changed = true;
-          events.push({ event: 'plan.approved', data: { recordDir, approvedAt: newest.raw } });
+          events.push({ event: 'plan.approved', data: { recordDir, approvedAt: newest.raw, planYamlPath: `${recordDir}/inception/${stage}/plan.yaml` } });
         }
       }
     }

@@ -57,6 +57,16 @@ export function createJiraClient({ site, fetch: f = globalThis.fetch, getAuth })
       request('PUT', `/rest/api/3/issue/${encodeURIComponent(key)}`, { fields }),
     addComment: (/** @type {string} */ key, /** @type {object} */ adfBody) =>
       request('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: adfBody }),
+    getStatus: async (/** @type {string} */ key) => {
+      const data = await request('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?fields=status`);
+      return /** @type {string|undefined} */ (data?.fields?.status?.name);
+    },
+    getTransitions: async (/** @type {string} */ key) => {
+      const data = await request('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`);
+      return /** @type {Array<{id: string, name: string, to?: {name?: string}}>} */ (data?.transitions ?? []);
+    },
+    transition: (/** @type {string} */ key, /** @type {string} */ id) =>
+      request('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { transition: { id } }),
     search: (/** @type {string} */ jql) => request('GET', `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}`),
   };
 }
