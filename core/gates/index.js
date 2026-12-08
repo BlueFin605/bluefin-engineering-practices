@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { matchFiles } from '../loader/index.js';
 
@@ -24,6 +24,7 @@ import { matchFiles } from '../loader/index.js';
  * @property {string} reason
  * @property {CheckResult[]} results
  * @property {Array<{pieceId: string, command: string, dir: string}>} skipped Checks not run (or cut short) because the deadline was reached.
+ * @property {Array<{pieceId: string, command: string, dir: string}>} noScript Plain `npm run <script>` / `npm test` checks not run because the package does not define that script.
  */
 
 /**
@@ -67,6 +68,41 @@ function resolveProjectDir(file, root) {
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
+  }
+}
+
+/**
+ * The script a plain npm check would run: `npm run <script>` gives `<script>`, and `npm test` / `npm t`
+ * give `test`. Anything else (extra arguments, other commands, other package managers) gives null,
+ * so only the simple forms are ever treated as skippable.
+ * @param {string} command
+ * @returns {string|null}
+ */
+function npmScriptOf(command) {
+  const m = /^npm\s+(?:run(?:-script)?\s+([A-Za-z0-9:_.-]+)|(test|t))\s*$/.exec(command.trim());
+  return m ? (m[1] ?? 'test') : null;
+}
+
+/**
+ * True when `command` is a plain npm script check and the package.json in `dir` exists, parses and does not
+ * define that script. Such a package has nothing to run: failing it would block work in a package that
+ * deliberately has no such script (for example a Playwright-only package with no `lint` or `test`).
+ * An unreadable package.json is not treated as missing, so a broken file still fails loudly.
+ * @param {string} command
+ * @param {string} dir
+ * @returns {boolean}
+ */
+function lacksNpmScript(command, dir) {
+  const script = npmScriptOf(command);
+  if (script === null) return false;
+  const file = join(dir, 'package.json');
+  if (!existsSync(file)) return false;
+  try {
+    const pkg = JSON.parse(readFileSync(file, 'utf8'));
+    const scripts = pkg && typeof pkg === 'object' ? pkg.scripts : undefined;
+    return !(scripts && typeof scripts === 'object' && Object.prototype.hasOwnProperty.call(scripts, script));
+  } catch {
+    return false;
   }
 }
 
@@ -171,7 +207,13 @@ export async function runChecks(pieces, changedFiles, opts) {
   const results = [];
   /** @type {GateResult['skipped']} */
   const skipped = [];
+  /** @type {GateResult['noScript']} */
+  const noScript = [];
   for (const job of jobs.values()) {
+    if (lacksNpmScript(job.command, job.dir)) {
+      noScript.push(job);
+      continue;
+    }
     const left = opts.deadline === undefined ? Infinity : opts.deadline - Date.now();
     if (left < MIN_CHECK_MS) {
       skipped.push(job);
@@ -185,7 +227,7 @@ export async function runChecks(pieces, changedFiles, opts) {
 
   const failed = results.filter((r) => r.exitCode !== 0);
   if (failed.length === 0) {
-    return { decision: 'allow', reason: results.length ? 'All checks passed.' : 'No checks apply.', results, skipped };
+    return { decision: 'allow', reason: results.length ? 'All checks passed.' : 'No checks apply.', results, skipped, noScript };
   }
   const reason = failed
     .map((r) => {
@@ -193,5 +235,5 @@ export async function runChecks(pieces, changedFiles, opts) {
       return `Check failed (${r.pieceId}): \`${r.command}\` in ${r.dir} ${why}.\n${tail(r.output, TAIL_LINES)}`;
     })
     .join('\n\n');
-  return { decision: 'block', reason, results, skipped };
+  return { decision: 'block', reason, results, skipped, noScript };
 }
