@@ -20,7 +20,7 @@ flowchart LR
 | Path | Role |
 |---|---|
 | `core/hooks/stop.js`, `post-tool-use.js` | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
-| `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error is swallowed (fail open) and exit is always 0. |
+| `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. |
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
 | `core/hooks/core-adapter.js` | Built-in adapter: `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
 | `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). |

@@ -178,6 +178,16 @@ describe('plan.approved', () => {
     expect(r.decision).toBe('allow');
     expect(r.escalation).toContain('Jira is not configured');
   });
+
+  it('names the Jira config problem when one is set', async () => {
+    writePlan();
+    const r = await defaultHandlers['plan.approved']({
+      event: 'plan.approved', data: { recordDir: 'aidlc/spaces/default/intents/x' }, payload: {}, cwd, getPieces: () => [], jiraProblem: 'no "jira" block',
+    });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('Jira config problem: no "jira" block');
+    expect(r.escalation).toContain('tickets were not moved');
+  });
 });
 
 describe('--jira-config', () => {
