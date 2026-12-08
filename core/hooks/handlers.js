@@ -46,9 +46,11 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {(input: {checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string}, opts: {timeoutMs: number}) => Promise<import('../reviewer.js').ReviewResult>} [review] Plan reviewer (injectable; defaults to `claude -p`).
  * @property {number} [reviewTimeoutMs] Reviewer timeout, default 100s; always cut to the time left before `deadline`.
  * @property {number} [deadline] Absolute `Date.now()` time by which this hook run must finish its work (see limits.js).
+ * @property {string} [jiraProblem] Why `jira` is unset although a Jira config was named.
  * @property {string} [escalateTo] Who a Definition-of-Done escalation tells the agent to ask (default "ask the human owner").
  * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
  * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed (tests inject it; defaults to execFileSync).
+ * @property {(ms: number) => void} [sleep] Blocking pause between `gh` retries (tests inject a no-op).
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer (default 200000).
  * @property {string} [humanOwner] How plan tickets name the human owner (default "human owner").
  * @property {string} [humanLabel] Jira label for human-owned tasks (default "human").
@@ -189,7 +191,7 @@ async function reviewPlanFile(ctx, file) {
       return { ...out, block: `Jira sync of ${path} failed: ${err instanceof Error ? err.message : err}\n\nStop again to retry.` };
     }
   } else {
-    escalations.push(`plan review for ${path} ran without Jira sync (Jira is not configured)`);
+    escalations.push(`plan review for ${path} ran without Jira sync (${ctx.jiraProblem ? `Jira config problem: ${ctx.jiraProblem}` : 'Jira is not configured'})`);
   }
 
   const planText = readFileSync(file, 'utf8');

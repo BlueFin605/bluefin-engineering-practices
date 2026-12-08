@@ -185,6 +185,13 @@ describe('plan review in task.closing', () => {
     expect(rv.seen.calls).toBe(1);
   });
 
+  it('names the Jira config problem in the skipped-sync escalation', async () => {
+    const rv = reviewer(PASS);
+    const r = await stop(rv.fn, undefined, { jiraProblem: 'cannot read jira config nope.json' });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('ran without Jira sync (Jira config problem: cannot read jira config nope.json)');
+  });
+
   it('escalates, but does not block, when the comment cannot be posted', async () => {
     const r = await stop(reviewer(PASS).fn, mockJira({ failComment: true }));
     expect(r.decision).toBe('allow');

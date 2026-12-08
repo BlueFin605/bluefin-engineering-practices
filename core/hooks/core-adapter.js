@@ -1,15 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { tokenize } from '../shell.js';
+import { GH_TIMEOUT_MS, execWithRetry } from './retry.js';
 
 /**
  * Synchronous command runner: returns stdout, throws on failure. Injectable for tests.
- * @typedef {(file: string, args: string[], opts: {cwd: string}) => string} Exec
+ * @typedef {(file: string, args: string[], opts: {cwd: string, timeout?: number}) => string} Exec
  */
 
 /** @type {Exec} */
-export const defaultExec = (file, args, { cwd }) =>
-  execFileSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+export const defaultExec = (file, args, { cwd, timeout = GH_TIMEOUT_MS }) =>
+  execFileSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, timeout, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+
+/** `gh pr view` on a branch that simply has no pull request. */
+const NO_PR = /no pull requests? found/i;
 
 const PR_URL = /https:\/\/[^\s/]+\/([^\s/]+\/[^\s/]+)\/pull\/(\d+)/;
 
@@ -69,11 +73,13 @@ function stdoutOf(response) {
  *
  * - `Stop` becomes `task.closing`.
  * - `PostToolUse` Bash running `gh pr create`, or `git push` on a branch with an open PR,
- *   becomes `pr.changed {repoDir, pr, url}`. Never throws: a `gh` failure emits nothing.
+ *   becomes `pr.changed {repoDir, pr, url}`. Never throws. Transient `gh` failures are retried; a branch with no PR emits
+ *   nothing, but any other `gh` failure emits `pr.changed {repoDir, unavailable: reason}` so the handler can say the review was skipped.
  *
  * @param {string} hookType `Stop` or `PostToolUse`.
  * @param {Record<string, any>} payload Hook JSON from stdin.
- * @param {{exec?: Exec}} [opts] `exec` runs `gh` synchronously (tests inject it).
+ * @param {{exec?: Exec, deadline?: number, sleep?: (ms: number) => void}} [opts] `exec` runs `gh` synchronously and `sleep`
+ *   paces its retries (tests inject both); `deadline` is the hook's absolute deadline.
  * @returns {Array<{event: string, data: Record<string, any>}>}
  */
 export function mapEvents(hookType, payload, opts = {}) {
@@ -91,7 +97,17 @@ export function mapEvents(hookType, payload, opts = {}) {
       const m = PR_URL.exec(stdoutOf(payload.tool_response));
       if (m) return [{ event: 'pr.changed', data: { repoDir: found.dir, pr: Number(m[2]), url: m[0] } }];
     }
-    const view = JSON.parse(exec('gh', ['pr', 'view', '--json', 'number,url,state'], { cwd: found.dir }));
+    let view;
+    try {
+      view = JSON.parse(execWithRetry(exec, 'gh', ['pr', 'view', '--json', 'number,url,state'], found.dir, opts));
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      const stderr = String(/** @type {any} */ (err)?.stderr ?? '');
+      // A branch with no PR is the normal case for most pushes: nothing to review, nothing to report.
+      if (NO_PR.test(`${reason} ${stderr}`)) return [];
+      process.stderr.write(`bep: pr.changed detection failed: ${reason}\n`);
+      return [{ event: 'pr.changed', data: { repoDir: found.dir, unavailable: reason.split(/\r?\n/)[0] } }];
+    }
     if (view?.state !== 'OPEN' || !Number.isInteger(view.number)) return [];
     return [{ event: 'pr.changed', data: { repoDir: found.dir, pr: view.number, url: typeof view.url === 'string' ? view.url : undefined } }];
   } catch (err) {

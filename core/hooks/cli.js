@@ -28,6 +28,8 @@ export async function main(hookType, argv) {
     if (output) process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch (err) {
     process.stderr.write(`bep: ${hookType} hook failed open: ${err.message}\n`);
+    // Also tell the human: stderr alone is invisible, and every gate was off for this call.
+    process.stdout.write(`${JSON.stringify({ systemMessage: `bep: the ${hookType} hook failed (${err.message}); its checks did not run for this call.` })}\n`);
   }
   process.exitCode = 0;
 }

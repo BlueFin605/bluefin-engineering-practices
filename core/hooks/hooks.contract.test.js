@@ -51,7 +51,9 @@ describe('stop.js', () => {
   });
 
   it('fails open on bad config and bad stdin', () => {
-    expect(run(STOP, fixture('stop'), ['--bogus'])).toMatchObject({ stdout: '', status: 0 });
+    const bad = run(STOP, fixture('stop'), ['--bogus']);
+    expect(bad.status).toBe(0);
+    expect(JSON.parse(bad.stdout).systemMessage).toMatch(/Stop hook failed/);
     const r = run(STOP, 'not json');
     expect(r.status).toBe(0);
     expect(r.stderr).toMatch(/failed open/);

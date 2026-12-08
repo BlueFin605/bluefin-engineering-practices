@@ -10,6 +10,7 @@ import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { defaultExec } from './core-adapter.js';
 import { defaultGit, runDod } from './dod.js';
 import { DEFAULT_CHECK_TIMEOUT_MS, MIN_REVIEW_MS, remaining } from './limits.js';
+import { execWithRetry } from './retry.js';
 
 // pr.changed: re-run the Definition-of-Done checks for the PR's files, run the pr.changed pieces
 // that carry a check, then have the reviewer read the PR diff against the code-review checklist
@@ -64,6 +65,17 @@ export function formatPrFindings(pr, findings, pass, note) {
 const msg = (err) => (err instanceof Error ? err.message : String(err));
 
 /**
+ * An allow that is not silent: the human sees `systemMessage`, the agent gets `additionalContext`
+ * saying the review did not run and how to get it to. The push already happened, so it never blocks.
+ * @param {string} label @param {string} why
+ * @returns {{escalation: string, systemMessage: string, additionalContext: string}}
+ */
+function skipped(label, why) {
+  const text = `${label[0].toUpperCase()}${label.slice(1)} review SKIPPED (${why}). The review did not run: push again or re-run the review before treating this PR as reviewed.`;
+  return { escalation: `${label} review skipped: ${why}`, systemMessage: text, additionalContext: text };
+}
+
+/**
  * pr.changed handler. Fails open (allow plus escalation) on `gh`/git problems it cannot work
  * around, and fails closed (block) when the reviewer is unavailable.
  * @param {HandlerContext} ctx
@@ -71,11 +83,16 @@ const msg = (err) => (err instanceof Error ? err.message : String(err));
  */
 export async function prChanged(ctx) {
   const { repoDir, pr, url } = ctx.data;
+  if (typeof ctx.data.unavailable === 'string') {
+    return { decision: 'allow', ...skipped('pull request', `cannot look up the pull request: ${ctx.data.unavailable}`) };
+  }
   if (typeof repoDir !== 'string' || !Number.isInteger(pr)) {
     return { decision: 'allow', escalation: 'pr.changed needs data.repoDir and data.pr' };
   }
   const exec = ctx.exec ?? defaultExec;
   const gh = (/** @type {string[]} */ args) => exec('gh', args, { cwd: repoDir });
+  // Reads retry transient network failures inside the hook deadline; the comment post is not retried (it could duplicate).
+  const ghRead = (/** @type {string[]} */ args) => execWithRetry(exec, 'gh', args, repoDir, { deadline: ctx.deadline, sleep: ctx.sleep });
   const key = typeof url === 'string' && url ? url : `${repoDir}#${pr}`;
   const label = `PR #${pr}`;
   const askOwner = ctx.escalateTo ?? 'ask the human owner';
@@ -83,9 +100,9 @@ export async function prChanged(ctx) {
   /** @type {string[]} */
   let files;
   try {
-    files = gh(['pr', 'diff', String(pr), '--name-only']).split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
+    files = ghRead(['pr', 'diff', String(pr), '--name-only']).split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
   } catch (err) {
-    return { decision: 'allow', escalation: `${label} review skipped: cannot list changed files (${msg(err)})` };
+    return { decision: 'allow', ...skipped(label, `cannot list changed files: ${msg(err)}`) };
   }
   if (files.length === 0) return { decision: 'allow' };
 
@@ -108,7 +125,7 @@ export async function prChanged(ctx) {
   /** @type {string|undefined} */
   let diffError;
   try {
-    fullDiff = gh(['pr', 'diff', String(pr)]);
+    fullDiff = ghRead(['pr', 'diff', String(pr)]);
   } catch (err) {
     diffError = msg(err);
   }
@@ -170,8 +187,10 @@ export async function prChanged(ctx) {
 
   // 3. The reviewer, on the diff.
   if (fullDiff === undefined) {
-    escalations.push(`${label} review skipped: cannot read the diff (${diffError})`);
-    return finish({ decision: 'allow' });
+    const skip = skipped(label, `cannot read the diff: ${diffError}`);
+    escalations.push(skip.escalation);
+    messages.push(skip.systemMessage);
+    return finish({ decision: 'allow', additionalContext: skip.additionalContext });
   }
   const limit = ctx.prDiffLimit ?? DEFAULT_PR_DIFF_LIMIT;
   const truncated = fullDiff.length > limit;

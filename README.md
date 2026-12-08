@@ -67,7 +67,7 @@ Options go on the command line, or in a JSON file named by the `BEP_CONFIG` envi
 | `--profile <dir>` | `profile` | Directory of project-specific pieces, loaded after the packs. Repeatable, or a comma list. |
 | `--log <file>` | `log` | JSONL event log. Hook state files live beside it; without it, state goes in `<project dir>/.bep`. |
 | `--adapter <module>` | `adapter` | Adapter module to load after the built-in one (see below). Repeatable. |
-| `--jira-config <file>` | `jira` | JSON file holding the Jira block, or put a `jira` object straight in `BEP_CONFIG`. |
+| `--jira-config <file>` | `jira` | JSON file holding the Jira block, or put a `jira` object straight in `BEP_CONFIG`. A missing or bad file only disables Jira; the problem is shown once via `systemMessage`. |
 | `--jira-config-path <dotted.path>` | | Where the Jira block sits in that file. Default `practices.jira`. |
 | | `humanOwner` | How plan tickets name the human owner. Default `human owner`. |
 | | `humanLabel` | Jira label on tasks for the human owner. Default `human`. |
@@ -125,8 +125,9 @@ The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash cal
 
 ## Failure behavior
 
-- **Infrastructure fails open.** A crash, unreadable config, adapter error, handler error, missing Jira credential, `gh` failure or git failure is logged as an escalation and the agent is allowed to continue. The hook always exits 0.
+- **Infrastructure fails open.** A crash, unreadable config, adapter error, handler error, missing Jira credential, `gh` failure or git failure is logged as an escalation and the agent is allowed to continue. An unexpected hook failure shows a `systemMessage` so it is not silent. A bad or missing Jira config only disables Jira. `gh` calls time out after 10s and retry transient failures twice. The hook always exits 0.
 - **The reviewer fails closed.** If the reviewer times out, cannot start, or returns something unusable, the work is blocked rather than passed. The review is retried on the next attempt.
+- **A PR review that cannot run allows the push.** The agent sees a visible "review skipped" message instead of a pass.
 - **Loop guards.** After 3 identical blocks while Claude Code reports `stop_hook_active`, the hook allows the stop and tells the agent to stop and ask the human owner, so a stuck agent cannot loop forever.
 - **Deadline.** One run has a total budget (`deadlineMs`). Checks and reviews are not started with too little time left, and each is capped to the time remaining. Work cut short is reported to the user, not treated as a failure.
 

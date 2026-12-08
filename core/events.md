@@ -29,9 +29,9 @@ Claude Code kills a hook at its `timeout`; a killed hook fails open, saves no st
 | `checkTimeoutMs` | 120000 | Each Definition-of-Done or pull-request check. |
 | `reviewTimeoutMs` | 100000 | Each reviewer run. |
 
-Each Jira request times out after 15s. A check, Jira sync step or review that no longer fits before the deadline is skipped: the hook allows, keeps its state (the plan stays pending, the DoD pass is not recorded), and says so in an escalation and a `systemMessage`. It runs again on the next stop or push.
+Each Jira request times out after 15s. Each `gh` call times out after 10s and retries transient failures twice. A check, Jira sync step or review that no longer fits before the deadline is skipped: the hook allows, keeps its state (the plan stays pending, the DoD pass is not recorded), and says so in an escalation and a `systemMessage`. It runs again on the next stop or push.
 
-Every loop-guard give-up and every deadline skip sets a top-level `systemMessage` in the hook output, so an allowed stop with an escalation is never silent.
+Every loop-guard give-up and every deadline skip sets a top-level `systemMessage` in the hook output, so an allowed stop with an escalation is never silent. A PR review that cannot run (no PR lookup, file list or diff) allows the push with a "review skipped" `systemMessage`. An unexpected hook failure still fails open but also sets a `systemMessage`. A bad or missing `--jira-config` only disables Jira and is reported once the same way.
 
 Data shapes from the AI-DLC adapter (`adapters/aidlc`): `plan.drafted {recordDir, planPath, planYamlPath, hash, changedFiles}`, `plan.approved {recordDir, approvedAt, planYamlPath}`.
 

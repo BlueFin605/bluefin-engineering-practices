@@ -72,7 +72,7 @@ export async function planApproved(ctx) {
     return { decision: 'allow', escalation: 'plan approved but plan.yaml has no Jira keys; run the sync first' };
   }
   if (!ctx.jira?.site || !ctx.jira.credential) {
-    return { decision: 'allow', escalation: 'plan approved but Jira is not configured (--jira-config or a "jira" key in BEP_CONFIG); tickets were not moved' };
+    return { decision: 'allow', escalation: `plan approved but ${ctx.jiraProblem ? `Jira config problem: ${ctx.jiraProblem}` : 'Jira is not configured (--jira-config or a "jira" key in BEP_CONFIG)'}; tickets were not moved` };
   }
 
   const { site, credential } = ctx.jira;
