@@ -45,9 +45,18 @@ describe('mapEvents pr.changed', () => {
     expect(calls[0].cwd).toBe(resolve(CWD, '../other'));
   });
 
-  it('emits nothing when a push has no PR (gh pr view fails)', () => {
-    const { exec } = mockExec(() => { throw new Error('no pull requests found for branch'); });
-    expect(mapEvents('PostToolUse', bash('git push'), { exec })).toEqual([]);
+  it('emits nothing, and writes no failure to stderr, when a push has no PR (gh pr view fails)', () => {
+    const writes = [];
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((s) => (writes.push(String(s)), true));
+    try {
+      const { exec } = mockExec(() => { throw new Error('no pull requests found for branch'); });
+      expect(mapEvents('PostToolUse', bash('git push'), { exec })).toEqual([]);
+      const { exec: exec2 } = mockExec(() => { throw Object.assign(new Error('Command failed: gh pr view'), { stderr: 'no pull requests found for branch "x"' }); });
+      expect(mapEvents('PostToolUse', bash('git push'), { exec: exec2 })).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(writes.filter((w) => w.includes('detection failed'))).toEqual([]);
   });
 
   it('emits nothing for a closed or merged PR', () => {

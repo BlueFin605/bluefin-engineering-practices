@@ -122,8 +122,13 @@ describe('jira config problem', () => {
   });
 
   it('passes the problem to handlers so escalations can name it', async () => {
-    let seen;
-    await runHook('Stop', { cwd: process.cwd() }, { jiraProblem: 'p', handlers: { 'task.closing': (c) => ((seen = c.jiraProblem), { decision: 'allow' }) }, log: join(tmpdir(), 'bep-jp-unused', 'l.jsonl') });
-    expect(seen).toBe('p');
+    const dir = mkdtempSync(join(tmpdir(), 'bep-jp-'));
+    try {
+      let seen;
+      await runHook('Stop', { cwd: dir }, { projectDir: dir, jiraProblem: 'p', handlers: { 'task.closing': (c) => ((seen = c.jiraProblem), { decision: 'allow' }) }, log: join(dir, '.bep', 'l.jsonl') });
+      expect(seen).toBe('p');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

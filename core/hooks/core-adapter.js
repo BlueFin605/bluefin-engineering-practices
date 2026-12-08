@@ -103,8 +103,9 @@ export function mapEvents(hookType, payload, opts = {}) {
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       const stderr = String(/** @type {any} */ (err)?.stderr ?? '');
-      process.stderr.write(`bep: pr.changed detection failed: ${reason}\n`);
+      // A branch with no PR is the normal case for most pushes: nothing to review, nothing to report.
       if (NO_PR.test(`${reason} ${stderr}`)) return [];
+      process.stderr.write(`bep: pr.changed detection failed: ${reason}\n`);
       return [{ event: 'pr.changed', data: { repoDir: found.dir, unavailable: reason.split(/\r?\n/)[0] } }];
     }
     if (view?.state !== 'OPEN' || !Number.isInteger(view.number)) return [];
