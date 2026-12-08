@@ -227,7 +227,11 @@ export async function runChecks(pieces, changedFiles, opts) {
 
   const failed = results.filter((r) => r.exitCode !== 0);
   if (failed.length === 0) {
-    return { decision: 'allow', reason: results.length ? 'All checks passed.' : 'No checks apply.', results, skipped, noScript };
+    const base = results.length ? 'All checks passed.' : 'No checks apply.';
+    const note = noScript.length
+      ? ` Not run (the package defines no such script): ${noScript.map((n) => `\`${n.command}\` in ${n.dir}`).join('; ')}.`
+      : '';
+    return { decision: 'allow', reason: base + note, results, skipped, noScript };
   }
   const reason = failed
     .map((r) => {
