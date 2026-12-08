@@ -200,10 +200,21 @@ describe('--jira-config', () => {
     expect(parseConfig([], { BEP_CONFIG: 'cfg.json' }, cwd).jira).toEqual({ site: 's', credential: 'c' });
   });
 
-  it('is undefined when unset, and throws on a bad block or file', () => {
+  it('is undefined when unset; a bad block or file leaves jira undefined and names the problem', () => {
     expect(parseConfig([], {}, cwd).jira).toBeUndefined();
+    expect(parseConfig([], {}, cwd).jiraProblem).toBeUndefined();
     write({ practices: { jira: { site: 's' } } });
-    expect(() => parseConfig(['--jira-config', 'cfg.json'], {}, cwd)).toThrow(/site.*credential/);
-    expect(() => parseConfig(['--jira-config', 'nope.json'], {}, cwd)).toThrow(/cannot read jira config/);
+    let c = parseConfig(['--jira-config', 'cfg.json'], {}, cwd);
+    expect(c.jira).toBeUndefined();
+    expect(c.jiraProblem).toMatch(/site.*credential/);
+    c = parseConfig(['--jira-config', 'nope.json'], {}, cwd);
+    expect(c.jira).toBeUndefined();
+    expect(c.jiraProblem).toMatch(/cannot read jira config .*nope\.json/);
+    writeFileSync(join(cwd, 'bad.json'), '{not json');
+    expect(parseConfig(['--jira-config', 'bad.json'], {}, cwd).jiraProblem).toMatch(/cannot read jira config/);
+    write({ other: {} });
+    c = parseConfig(['--jira-config', 'cfg.json', '--jira-config-path', 'a.b'], {}, cwd);
+    expect(c.jira).toBeUndefined();
+    expect(c.jiraProblem).toMatch(/no "a\.b" block/);
   });
 });

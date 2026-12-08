@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildResponse, mergeResults, runHook } from './run.js';
 
@@ -96,5 +99,31 @@ describe('runHook', () => {
   it('fails open when an adapter cannot be loaded', async () => {
     const out = await runHook('Stop', { cwd: process.cwd() }, { adapters: ['/nonexistent/adapter.js'] });
     expect(out).toEqual({ output: null, exitCode: 0 });
+  });
+});
+
+describe('jira config problem', () => {
+  const allow = { 'task.closing': () => ({ decision: 'allow' }) };
+  const run = (dir, jiraProblem) => runHook('Stop', { cwd: dir }, { log: join(dir, '.bep', 'log.jsonl'), handlers: allow, jiraProblem });
+
+  it('shows a systemMessage once per distinct problem and clears when the config loads', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-jp-'));
+    try {
+      const first = await run(dir, 'cannot read jira config x: ENOENT');
+      expect(first.output.systemMessage).toContain('cannot read jira config x: ENOENT');
+      expect((await run(dir, 'cannot read jira config x: ENOENT')).output).toBeNull();
+      expect((await run(dir, 'another problem')).output.systemMessage).toContain('another problem');
+      expect((await run(dir, undefined)).output).toBeNull();
+      expect(existsSync(join(dir, '.bep', 'jira-config-problem.json'))).toBe(false);
+      expect((await run(dir, 'another problem')).output.systemMessage).toContain('another problem');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes the problem to handlers so escalations can name it', async () => {
+    let seen;
+    await runHook('Stop', { cwd: process.cwd() }, { jiraProblem: 'p', handlers: { 'task.closing': (c) => ((seen = c.jiraProblem), { decision: 'allow' }) }, log: join(tmpdir(), 'bep-jp-unused', 'l.jsonl') });
+    expect(seen).toBe('p');
   });
 });

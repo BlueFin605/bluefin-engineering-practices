@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
  * @property {string|undefined} log Absolute JSONL log file.
  * @property {string[]} adapters Absolute adapter module paths.
  * @property {{site: string, credential: string}|undefined} jira Jira site and credential name, when configured.
+ * @property {string|undefined} jiraProblem Why `jira` is undefined although a Jira config was named (unreadable file, missing key, bad block).
  * @property {string|undefined} escalateTo Who a Definition-of-Done escalation tells the agent to ask (BEP_CONFIG `escalateTo`).
  * @property {number|undefined} prDiffLimit Characters of PR diff sent to the reviewer (BEP_CONFIG `prDiffLimit`; default 200000).
  * @property {number|undefined} checkTimeoutMs Per-check timeout (BEP_CONFIG `checkTimeoutMs`; default 120000).
@@ -33,11 +34,13 @@ const list = (v) => v.split(',').map((s) => s.trim()).filter(Boolean);
 
 /**
  * Resolve the optional Jira block: from `--jira-config <file>` (+ `--jira-config-path`, default
- * `practices.jira`), else a `jira` object in the BEP_CONFIG file.
+ * `practices.jira`), else a `jira` object in the BEP_CONFIG file. A problem (unreadable or bad
+ * file, missing key, block without site/credential) never throws: it leaves `jira` undefined and
+ * is returned as `problem`, so only the Jira-dependent work is disabled.
  * @param {Record<string, string[]>} cli
  * @param {Record<string, any>} file
  * @param {string} cwd
- * @returns {{site: string, credential: string}|undefined}
+ * @returns {{jira: {site: string, credential: string}|undefined, problem?: string}}
  */
 function resolveJira(cli, file, cwd) {
   /** @type {any} */
@@ -49,23 +52,24 @@ function resolveJira(cli, file, cwd) {
     try {
       cfg = JSON.parse(readFileSync(path, 'utf8'));
     } catch (err) {
-      throw new Error(`cannot read jira config ${path}: ${err.message}`, { cause: err });
+      return { jira: undefined, problem: `cannot read jira config ${path}: ${err.message}` };
     }
     const dotted = cli['jira-config-path']?.slice(-1)[0] ?? 'practices.jira';
     block = dotted.split('.').reduce((o, k) => o?.[k], cfg);
+    if (block === undefined || block === null) return { jira: undefined, problem: `jira config ${path} has no "${dotted}" block` };
   }
-  if (block === undefined || block === null) return undefined;
+  if (block === undefined || block === null) return { jira: undefined };
   if (typeof block.site !== 'string' || !block.site || typeof block.credential !== 'string' || !block.credential) {
-    throw new Error('jira config needs string "site" and "credential"');
+    return { jira: undefined, problem: 'jira config needs string "site" and "credential"' };
   }
-  return { site: block.site, credential: block.credential };
+  return { jira: { site: block.site, credential: block.credential } };
 }
 
 /**
  * Parse `--pack`, `--profile`, `--log`, `--adapter`, `--jira-config`, `--jira-config-path` (repeatable; pack/profile/adapter also
  * accept comma lists). A JSON file named by `env.BEP_CONFIG` supplies the same keys
  * (`pack`, `profile`, `log`, `adapter`; string or array); CLI args win. Relative paths
- * resolve against `cwd`. Throws on a bad option or unreadable config file.
+ * resolve against `cwd`. Throws on a bad option or an unreadable BEP_CONFIG file; a Jira config problem does not throw (see `jiraProblem`).
  * @param {string[]} argv
  * @param {Record<string, string|undefined>} env
  * @param {string} cwd
@@ -101,8 +105,10 @@ export function parseConfig(argv, env, cwd) {
     throw new Error(`BEP_CONFIG "${key}" must be a string or list of strings`);
   };
   const abs = (/** @type {string[]} */ a) => a.map((p) => resolve(cwd, p));
+  const jiraResolved = resolveJira(cli, file, cwd);
   return {
-    jira: resolveJira(cli, file, cwd),
+    jira: jiraResolved.jira,
+    jiraProblem: jiraResolved.problem,
     escalateTo: typeof file.escalateTo === 'string' && file.escalateTo ? file.escalateTo : undefined,
     prDiffLimit: positiveInt(file, 'prDiffLimit'),
     checkTimeoutMs: positiveInt(file, 'checkTimeoutMs'),

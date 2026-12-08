@@ -5,6 +5,8 @@ import { appendLog, repoName } from '../log.js';
 import { mapEvents as coreMapEvents } from './core-adapter.js';
 import { contextHandler, defaultHandlers } from './handlers.js';
 import { DEFAULT_DEADLINE_MS } from './limits.js';
+import { readJson, writeJsonAtomic } from '../state.js';
+import { rmSync } from 'node:fs';
 
 /**
  * @typedef {import('./handlers.js').HandlerResult} HandlerResult
@@ -16,6 +18,7 @@ import { DEFAULT_DEADLINE_MS } from './limits.js';
  * @property {string} [log]
  * @property {string} [projectDir] Claude Code project directory (CLAUDE_PROJECT_DIR): anchors hook state and relative event paths; default the payload cwd.
  * @property {{site: string, credential: string}} [jira] Jira site and credential name for handlers that touch Jira.
+ * @property {string} [jiraProblem] Why `jira` is unset although a Jira config was named; shown to the human once per distinct problem.
  * @property {import('./handlers.js').HandlerContext['review']} [review] Plan reviewer override (tests; defaults to `claude -p`).
  * @property {number} [reviewTimeoutMs]
  * @property {string} [escalateTo] Who the Definition-of-Done escalation tells the agent to ask; default "ask the human owner".
@@ -72,6 +75,28 @@ export function buildResponse(hookType, merged) {
 }
 
 /**
+ * Show a Jira config problem once per distinct problem: a marker in the state dir holds the last
+ * problem shown; a new or changed problem returns a message and rewrites it, a fixed config clears it.
+ * @param {string} stateDir
+ * @param {string|undefined} problem
+ * @returns {string|undefined} The systemMessage to show, if any.
+ */
+function jiraProblemNotice(stateDir, problem) {
+  const marker = join(stateDir, 'jira-config-problem.json');
+  try {
+    if (!problem) {
+      rmSync(marker, { force: true });
+      return undefined;
+    }
+    if (readJson(marker, {}).problem === problem) return undefined;
+    writeJsonAtomic(marker, { problem });
+  } catch {
+    // A marker we cannot write must not hide the problem: show it (possibly again) rather than stay silent.
+  }
+  return `bep: Jira is disabled for this project (${problem}). Jira sync and ticket moves are off; the other checks still run.`;
+}
+
+/**
  * @param {string|Adapter} a
  * @returns {Promise<Adapter>}
  */
@@ -123,12 +148,17 @@ export async function runHook(hookType, payload, config = {}) {
 
   /** @type {HandlerResult[]} */
   const results = [];
+  const notice = jiraProblemNotice(stateDir, config.jiraProblem);
+  if (notice) {
+    log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `jira config problem: ${config.jiraProblem}` });
+    results.push({ decision: 'allow', systemMessage: notice });
+  }
   for (const { event, data } of events) {
     const started = performance.now();
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, getPieces, deadline, jira: config.jira, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
