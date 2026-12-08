@@ -26,6 +26,56 @@ describe('runChecks', () => {
     expect(r2.results).toEqual([]);
   });
 
+  describe('plain npm script checks (skipped only when the package lacks the script)', () => {
+    it('skips `npm run lint` and `npm test` there and reports them as noScript, not as failures', async () => {
+      write('e2e/package.json', JSON.stringify({ scripts: { e2e: 'playwright test' } }));
+      write('e2e/tests/a.spec.ts', '');
+      const lint = piece({ id: 'lint', check: 'npm run lint', paths: ['**/*.ts'] });
+      const unitTests = piece({ id: 'unit-tests', check: 'npm test', paths: ['**/*.ts'] });
+      const r = await runChecks([lint, unitTests], ['e2e/tests/a.spec.ts'], { root });
+      expect(r.decision).toBe('allow');
+      expect(r.results).toEqual([]);
+      expect(r.noScript.map((n) => n.pieceId)).toEqual(['lint', 'unit-tests']);
+      expect(r.reason).toContain('Not run');
+      expect(r.reason).toContain('npm run lint');
+      expect(r.reason).toContain('npm test');
+    });
+
+    it('still runs the check, and still fails it, when the package does define the script', async () => {
+      write('pkg/package.json', JSON.stringify({ scripts: { lint: 'node -e "process.exit(4)"' } }));
+      write('pkg/a.ts', '');
+      const r = await runChecks([piece({ id: 'lint', check: 'npm run lint', paths: ['**/*.ts'] })], ['pkg/a.ts'], { root });
+      expect(r.decision).toBe('block');
+      expect(r.noScript).toEqual([]);
+      expect(r.results[0].exitCode).not.toBe(0);
+    });
+
+    it('does not treat an unreadable package.json as a missing script', async () => {
+      write('pkg/package.json', '{ not json');
+      write('pkg/a.ts', '');
+      const r = await runChecks([piece({ id: 'lint', check: 'npm run lint', paths: ['**/*.ts'] })], ['pkg/a.ts'], { root });
+      expect(r.noScript).toEqual([]);
+      expect(r.results).toHaveLength(1);
+    });
+
+    it('only skips the plain npm forms: other commands always run', async () => {
+      write('pkg/package.json', JSON.stringify({ scripts: {} }));
+      write('pkg/a.ts', '');
+      const r = await runChecks([piece({ check: 'node -e "process.exit(2)"', paths: ['**/*.ts'] })], ['pkg/a.ts'], { root });
+      expect(r.decision).toBe('block');
+      expect(r.noScript).toEqual([]);
+    });
+
+    it('only skips the plain npm forms: extra arguments always run', async () => {
+      write('pkg/package.json', JSON.stringify({ scripts: {} }));
+      write('pkg/a.ts', '');
+      const r = await runChecks([piece({ id: 'lint', check: 'npm run lint --silent', paths: ['**/*.ts'] })], ['pkg/a.ts'], { root });
+      expect(r.noScript).toEqual([]);
+      expect(r.results).toHaveLength(1);
+      expect(r.decision).toBe('block');
+    });
+  });
+
   it('allows when the check passes', async () => {
     write('package.json');
     const r = await runChecks([piece({ check: 'node -e "console.log(\'ok\')"' })], ['a.js'], { root });
