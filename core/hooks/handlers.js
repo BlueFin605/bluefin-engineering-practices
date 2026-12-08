@@ -49,6 +49,7 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {string} [escalateTo] Who a Definition-of-Done escalation tells the agent to ask (default "ask the human owner").
  * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
  * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed (tests inject it; defaults to execFileSync).
+ * @property {(ms: number) => void} [sleep] Blocking pause between `gh` retries (tests inject a no-op).
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer (default 200000).
  * @property {string} [humanOwner] How plan tickets name the human owner (default "human owner").
  * @property {string} [humanLabel] Jira label for human-owned tasks (default "human").

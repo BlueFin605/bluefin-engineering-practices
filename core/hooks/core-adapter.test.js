@@ -64,11 +64,44 @@ describe('mapEvents pr.changed', () => {
     expect(events).toEqual([]);
   });
 
-  it('does not throw and emits nothing on gh error or garbage output', () => {
+  it('retries a transient gh pr view failure and then maps the PR', () => {
+    const sleeps = [];
+    let n = 0;
+    const exec = () => {
+      if (n++ < 2) throw new Error('Post "https://api.github.com/graphql": dial tcp: i/o timeout');
+      return view({ number: 42, url: URL, state: 'OPEN' });
+    };
+    const events = mapEvents('PostToolUse', bash('git push'), { exec, sleep: (ms) => sleeps.push(ms) });
+    expect(events[0].data.pr).toBe(42);
+    expect(sleeps).toEqual([1000, 2000]);
+  });
+
+  it('does not start a retry with less time left than the per-call timeout', () => {
+    const exec = vi.fn(() => { throw new Error('spawnSync gh ETIMEDOUT'); });
+    const events = mapEvents('PostToolUse', bash('git push'), { exec, sleep: () => {}, deadline: Date.now() + 5_000 });
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(events[0].data.unavailable).toContain('ETIMEDOUT');
+  });
+
+  it('surfaces a detection failure as pr.changed {unavailable} once retries are exhausted', () => {
     const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
-      expect(mapEvents('PostToolUse', bash('git push'), { exec: () => { throw new Error('gh: not logged in'); } })).toEqual([]);
-      expect(mapEvents('PostToolUse', bash('git push'), { exec: () => 'not json' })).toEqual([]);
+      const exec = vi.fn(() => { throw new Error('spawnSync gh ETIMEDOUT'); });
+      const events = mapEvents('PostToolUse', bash('git push'), { exec, sleep: () => {} });
+      expect(exec).toHaveBeenCalledTimes(3);
+      expect(events).toEqual([{ event: 'pr.changed', data: { repoDir: CWD, unavailable: 'spawnSync gh ETIMEDOUT' } }]);
+    } finally {
+      err.mockRestore();
+    }
+  });
+
+  it('surfaces non-transient gh errors and garbage output without retrying, and does not throw', () => {
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const exec = vi.fn(() => { throw new Error('gh: not logged in'); });
+      expect(mapEvents('PostToolUse', bash('git push'), { exec, sleep: () => {} })[0].data.unavailable).toBe('gh: not logged in');
+      expect(exec).toHaveBeenCalledTimes(1);
+      expect(mapEvents('PostToolUse', bash('git push'), { exec: () => 'not json' })[0].data.unavailable).toBeTruthy();
       expect(err).toHaveBeenCalled();
     } finally {
       err.mockRestore();

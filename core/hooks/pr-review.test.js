@@ -220,6 +220,54 @@ describe('pr.changed handler', () => {
     const r = await prChanged(gh, reviewer(PASS));
     expect(r.decision).toBe('allow');
     expect(r.escalation).toContain('cannot list changed files');
+    expect(r.systemMessage).toContain('SKIPPED');
+    expect(r.additionalContext).toContain('push again');
+  });
+
+  it('retries a transient gh failure, then reviews normally', async () => {
+    const base = mockGh();
+    let fails = 1;
+    const sleeps = [];
+    const exec = (file, args, opts) => {
+      if (args.includes('--name-only') && fails-- > 0) throw new Error('dial tcp 1.2.3.4:443: did not properly respond');
+      return base.exec(file, args, opts);
+    };
+    const rv = reviewer(PASS);
+    const r = await prChanged({ ...base, exec }, rv, { sleep: (ms) => sleeps.push(ms) });
+    expect(r.decision).toBe('allow');
+    expect(sleeps).toEqual([1000]);
+    expect(rv.seen.calls).toBe(1);
+    expect(r.systemMessage).toBeUndefined();
+  });
+
+  it('retry exhausted on the diff allows but tells the human and the agent the review was skipped', async () => {
+    const base = mockGh();
+    let diffCalls = 0;
+    const exec = (file, args, opts) => {
+      if (args[1] === 'diff' && !args.includes('--name-only')) {
+        diffCalls += 1;
+        throw new Error('spawnSync gh ETIMEDOUT');
+      }
+      return base.exec(file, args, opts);
+    };
+    const rv = reviewer(PASS);
+    const r = await prChanged({ ...base, exec }, rv, { sleep: () => {} });
+    expect(diffCalls).toBe(3);
+    expect(r.decision).toBe('allow');
+    expect(rv.seen.calls).toBe(0);
+    expect(r.systemMessage).toContain('PR #42 review SKIPPED');
+    expect(r.additionalContext).toContain('did not run');
+    expect(r.escalation).toContain('cannot read the diff');
+  });
+
+  it('reports a pull request lookup failure from the adapter (unavailable) without blocking', async () => {
+    const gh = mockGh();
+    const r = await prChanged(gh, reviewer(PASS), { data: { pr: undefined, url: undefined, unavailable: 'ETIMEDOUT' } });
+    expect(r.decision).toBe('allow');
+    expect(r.systemMessage).toContain('SKIPPED');
+    expect(r.systemMessage).toContain('ETIMEDOUT');
+    expect(r.additionalContext).toContain('push again');
+    expect(gh.calls).toHaveLength(0);
   });
 
   it('caches the Definition-of-Done checks across runs (dod-pr.json)', async () => {

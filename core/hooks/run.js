@@ -8,7 +8,7 @@ import { DEFAULT_DEADLINE_MS } from './limits.js';
 
 /**
  * @typedef {import('./handlers.js').HandlerResult} HandlerResult
- * @typedef {{mapEvents: (hookType: string, payload: Record<string, any>, opts?: {exec?: import('./core-adapter.js').Exec, projectDir?: string}) => Array<{event: string, data: Record<string, any>}>}} Adapter
+ * @typedef {{mapEvents: (hookType: string, payload: Record<string, any>, opts?: {exec?: import('./core-adapter.js').Exec, projectDir?: string, deadline?: number, sleep?: (ms: number) => void}) => Array<{event: string, data: Record<string, any>}>}} Adapter
  *
  * @typedef {object} RunConfig
  * @property {string[]} [packs]
@@ -22,6 +22,7 @@ import { DEFAULT_DEADLINE_MS } from './limits.js';
  * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
  * @property {number} [checkTimeoutMs]
  * @property {number} [deadlineMs] Total time this hook run may spend (default 270000, inside the 300s hook timeout).
+ * @property {(ms: number) => void} [sleep] Blocking pause between `gh` retries (tests inject a no-op; defaults to a real sleep).
  * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed detection and review (tests; defaults to execFileSync).
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer.
  * @property {string} [humanOwner] How plan tickets name the human owner.
@@ -109,7 +110,7 @@ export async function runHook(hookType, payload, config = {}) {
   const events = [];
   try {
     const adapters = [{ mapEvents: coreMapEvents }, ...(await Promise.all((config.adapters ?? []).map(loadAdapter)))];
-    for (const a of adapters) events.push(...a.mapEvents(hookType, payload, { exec: config.exec, projectDir }));
+    for (const a of adapters) events.push(...a.mapEvents(hookType, payload, { exec: config.exec, projectDir, deadline, sleep: config.sleep }));
   } catch (err) {
     process.stderr.write(`bep: adapter error: ${err.message}\n`);
     log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `adapter error: ${err.message}` });
@@ -127,7 +128,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, getPieces, deadline, jira: config.jira, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, getPieces, deadline, jira: config.jira, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
