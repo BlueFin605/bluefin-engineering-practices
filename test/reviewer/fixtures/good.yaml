@@ -44,12 +44,12 @@ stories:
         acceptance:
           - Branch merged to main
           - Deploy workflow succeeded
-        owner: dean
+        owner: human
         after: Add Export button to the widget list
       - title: Smoke test the export in production
         description: Open the live app, press Export and check the downloaded file opens in a spreadsheet.
         files: []
         acceptance:
           - The downloaded CSV opens and lists the widgets
-        owner: dean
+        owner: human
         after: Merge and deploy

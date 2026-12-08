@@ -53,7 +53,7 @@ Loop guards: consecutive identical blocks are counted per concern (Definition of
 
 ## Plans
 
-`plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.approved` later moves the tickets to `Ready`; tasks for the human owner go to a waiting state instead.
+`plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.approved` later moves the tickets to `Ready`; tasks for the human owner go to a waiting state instead (labelled `human`, or the BEP_CONFIG `humanLabel`).
 
 ## Reviewer
 

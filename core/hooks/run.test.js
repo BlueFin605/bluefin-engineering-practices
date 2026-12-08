@@ -56,6 +56,15 @@ describe('runHook', () => {
     expect(out).toEqual({ output: null, exitCode: 0 });
   });
 
+  it('hands humanOwner and humanLabel from config to the handler context', async () => {
+    let seen;
+    await runHook('Stop', { cwd: process.cwd() }, {
+      humanOwner: 'Pat', humanLabel: 'owner-x',
+      handlers: { 'task.closing': (ctx) => ((seen = ctx), { decision: 'allow' }) },
+    });
+    expect(seen).toMatchObject({ humanOwner: 'Pat', humanLabel: 'owner-x' });
+  });
+
   it('gives each handler a deadline inside the hook timeout (deadlineMs, default 270s)', async () => {
     let deadline;
     const handlers = { 'task.closing': (ctx) => ((deadline = ctx.deadline), { decision: 'allow' }) };

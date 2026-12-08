@@ -25,7 +25,7 @@ function planTargets(plan) {
     let anyClaude = false;
     let anyWaiting = false;
     for (const t of story.tasks ?? []) {
-      if (t.owner === 'dean') {
+      if (t.owner === 'human') {
         if (!t.after) {
           anyWaiting = true;
           if (t.key) tasks.push({ key: t.key, to: WAITING });
@@ -41,8 +41,8 @@ function planTargets(plan) {
 }
 
 /**
- * plan.approved: move the plan's Jira tickets out of Backlog. Claude work goes to Ready; dean
- * tasks with no `after` go to Waiting for Action; dean tasks with `after` stay put. Only tickets
+ * plan.approved: move the plan's Jira tickets out of Backlog. Claude work goes to Ready; human
+ * tasks with no `after` go to Waiting for Action; human tasks with `after` stay put. Only tickets
  * still in Backlog move: a plan approved again mid-build, or a lost adapter cursor, must never drag
  * In Progress or Done work back. Transitions are looked up per issue (workflows differ by issue
  * type and status). Never blocks: approval already happened, so problems are an escalation.

@@ -78,6 +78,14 @@ describe('plan review in task.closing', () => {
     expect(rv.seen.opts.timeoutMs).toBe(100000);
   });
 
+  it('passes humanLabel from the hook context into the Jira create requests', async () => {
+    const jira = mockJira();
+    await stop(reviewer(PASS).fn, jira, { humanLabel: 'owner-x' });
+    const creates = jira.calls.filter((c) => c.method === 'POST' && !/\/comment$/.test(c.path));
+    expect(creates.some((c) => (c.body.fields.labels ?? []).includes('owner-x'))).toBe(true);
+    expect(creates.some((c) => (c.body.fields.labels ?? []).includes('human'))).toBe(false);
+  });
+
   it('blocks with the findings on a must-fix, still posts the comment, keeps the plan pending', async () => {
     const jira = mockJira();
     const r = await stop(reviewer(FAIL).fn, jira);

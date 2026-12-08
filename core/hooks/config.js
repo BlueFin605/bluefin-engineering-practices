@@ -16,6 +16,7 @@ import { resolve } from 'node:path';
  *   Keep it below the hook `timeout` in the Claude Code settings.
  * @property {string|undefined} projectDir Claude Code project directory (env CLAUDE_PROJECT_DIR), when set.
  * @property {string|undefined} humanOwner How plan tickets name the human owner (BEP_CONFIG `humanOwner`; default "human owner").
+ * @property {string|undefined} humanLabel Jira label put on human-owned tasks (BEP_CONFIG `humanLabel`; default "human").
  */
 
 /**
@@ -109,6 +110,7 @@ export function parseConfig(argv, env, cwd) {
     deadlineMs: positiveInt(file, 'deadlineMs'),
     projectDir: env.CLAUDE_PROJECT_DIR ? resolve(env.CLAUDE_PROJECT_DIR) : undefined,
     humanOwner: typeof file.humanOwner === 'string' && file.humanOwner ? file.humanOwner : undefined,
+    humanLabel: typeof file.humanLabel === 'string' && file.humanLabel ? file.humanLabel : undefined,
     packs: abs(pick('pack')),
     profiles: abs(pick('profile')),
     log: abs(pick('log').slice(-1))[0],

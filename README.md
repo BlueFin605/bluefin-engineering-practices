@@ -70,6 +70,7 @@ Options go on the command line, or in a JSON file named by the `BEP_CONFIG` envi
 | `--jira-config <file>` | `jira` | JSON file holding the Jira block, or put a `jira` object straight in `BEP_CONFIG`. |
 | `--jira-config-path <dotted.path>` | | Where the Jira block sits in that file. Default `practices.jira`. |
 | | `humanOwner` | How plan tickets name the human owner. Default `human owner`. |
+| | `humanLabel` | Jira label on tasks for the human owner. Default `human`. |
 | | `escalateTo` | Who the agent is told to ask after repeated gate failures. Default: the human owner. |
 | | `checkTimeoutMs` | Timeout per check. Default 120000. |
 | | `reviewTimeoutMs` | Timeout for one review. Default 100000. |
@@ -128,6 +129,10 @@ The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash cal
 - **The reviewer fails closed.** If the reviewer times out, cannot start, or returns something unusable, the work is blocked rather than passed. The review is retried on the next attempt.
 - **Loop guards.** After 3 identical blocks while Claude Code reports `stop_hook_active`, the hook allows the stop and tells the agent to stop and ask the human owner, so a stuck agent cannot loop forever.
 - **Deadline.** One run has a total budget (`deadlineMs`). Checks and reviews are not started with too little time left, and each is capped to the time remaining. Work cut short is reported to the user, not treated as a failure.
+
+## Upgrading
+
+Plan task `owner` values are now `claude` | `human`. A `plan.yaml` using any other value fails validation; change those tasks to `owner: human`. To keep an existing tracker label on human tasks, set `humanLabel` in `BEP_CONFIG` to that label. Tickets already created are not relabelled.
 
 ## Scripts
 

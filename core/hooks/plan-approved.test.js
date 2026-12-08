@@ -22,12 +22,12 @@ stories:
     scope: s
     key: BEP-5
     tasks:
-      - { title: Merge, description: d, files: [], acceptance: [a], owner: dean, key: BEP-6, after: BEP-4 }
+      - { title: Merge, description: d, files: [], acceptance: [a], owner: human, key: BEP-6, after: BEP-4 }
   - title: S3
     scope: s
     key: BEP-7
     tasks:
-      - { title: Creds, description: d, files: [], acceptance: [a], owner: dean, key: BEP-8 }
+      - { title: Creds, description: d, files: [], acceptance: [a], owner: human, key: BEP-8 }
 `;
 
 const TRANSITIONS = [
@@ -117,7 +117,7 @@ describe('plan.approved', () => {
     expect(r.systemMessage).toContain('BEP-3');
   });
 
-  it('leaves dean tasks with after, and their dean-only story, alone', async () => {
+  it('leaves human tasks with after, and their human-only story, alone', async () => {
     writePlan();
     const { fetch, calls } = mockJira();
     await approve({ fetch });
@@ -126,7 +126,7 @@ describe('plan.approved', () => {
     expect(keys).not.toContain('BEP-5');
   });
 
-  it('moves a dean task without after, and its dean-only story, to Waiting for Action', async () => {
+  it('moves a human task without after, and its human-only story, to Waiting for Action', async () => {
     writePlan();
     const { fetch, calls } = mockJira();
     await approve({ fetch });
