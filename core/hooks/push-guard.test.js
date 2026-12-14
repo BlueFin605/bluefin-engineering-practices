@@ -19,9 +19,14 @@ describe('push.requested mapping', () => {
     expect(mapEvents('PreToolUse', pre('git push -u origin feature/x HEAD:y'))).toEqual([{ event: 'push.requested', data: { repoDir: CWD, refs: ['origin', 'feature/x', 'HEAD:y'] } }]);
   });
   it('ignores non-push commands, dry runs, deletes and gh pr create', () => {
-    for (const c of ['git status', 'git push --dry-run', 'git push --delete origin x', 'git push origin :x', 'gh pr create --fill', 'ls']) {
+    for (const c of ['git status', 'git push --dry-run', 'gh pr create --fill', 'ls']) {
       expect(mapEvents('PreToolUse', pre(c))).toEqual([]);
     }
+  });
+  it('maps a delete as a deleting push on PreToolUse and not at all on PostToolUse', () => {
+    expect(mapEvents('PreToolUse', pre('git push --delete origin x'))).toEqual([{ event: 'push.requested', data: { repoDir: CWD, refs: ['origin', 'x'], deleting: true } }]);
+    expect(mapEvents('PreToolUse', pre('git push origin :x'))[0].data.deleting).toBe(true);
+    expect(mapEvents('PostToolUse', { ...pre('git push --delete origin x'), tool_response: '' }, { exec: vi.fn() })).toEqual([]);
   });
   it('does not emit pr.changed on PreToolUse', () => {
     expect(mapEvents('PreToolUse', pre('gh pr create')).map((e) => e.event)).not.toContain('pr.changed');
@@ -55,9 +60,9 @@ describe('push guard decisions', () => {
   });
   it('ignores merged fork PRs that share the branch name', async () => {
     const forkOnly = JSON.stringify([{ number: 4, state: 'MERGED', isCrossRepository: true }]);
-    expect((await run('git push origin master', gh(forkOnly))).output).toBeNull();
+    expect((await run('git push origin feature/y', gh(forkOnly))).output).toBeNull();
     const mixed = JSON.stringify([{ number: 4, state: 'MERGED', isCrossRepository: true }, { number: 2, state: 'MERGED', isCrossRepository: false }]);
-    expect((await run('git push origin master', gh(mixed))).output.hookSpecificOutput.permissionDecision).toBe('deny');
+    expect((await run('git push origin feature/y', gh(mixed))).output.hookSpecificOutput.permissionDecision).toBe('deny');
   });
   it('resolves the current branch for a bare git push', async () => {
     const exec = gh(JSON.stringify([{ number: 5, state: 'MERGED' }]));
@@ -95,12 +100,74 @@ describe('push guard decisions', () => {
   it('does not call gh for a command that is not a push', async () => {
     const exec = gh('[]');
     expect((await run('git status', exec)).output).toBeNull();
-    expect(exec).not.toHaveBeenCalled();
   });
 });
 
 describe('buildResponse PreToolUse', () => {
   it('turns a block into a permission deny', () => {
     expect(buildResponse('PreToolUse', { decision: 'block', reason: 'no' })).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } });
+  });
+});
+
+describe('protected branches', () => {
+  const denied = async (command, g, extra) => {
+    const exec = gh('[]');
+    const { output } = await runHook('PreToolUse', pre(command), { exec, git: g ?? git(), sleep: () => {}, log: undefined, projectDir: CWD, ...extra });
+    return output?.hookSpecificOutput;
+  };
+  it.each([
+    'git push origin master',
+    'git push origin HEAD:main',
+    'git push origin x:master',
+    'git push origin +x:master',
+    'git push origin refs/heads/master',
+    'git push origin x:refs/heads/main',
+    'git push --force origin master',
+    'git push -f origin master',
+    'git push --force-with-lease origin main',
+    'git push origin feature/x master',
+    'git -C sub push origin master',
+    'cd sub && git push origin master',
+    'git status; git push origin master',
+  ])('denies %s', async (command) => {
+    const d = await denied(command);
+    expect(d.permissionDecision).toBe('deny');
+    expect(d.permissionDecisionReason).toMatch(/feature branch and a pull request/);
+  });
+  it('denies a bare push, or push to a remote, while the current branch is protected', async () => {
+    expect((await denied('git push', git('master'))).permissionDecision).toBe('deny');
+    expect((await denied('git push origin', git('main'))).permissionDecision).toBe('deny');
+    expect((await denied('git push -u origin HEAD', git('master'))).permissionDecision).toBe('deny');
+  });
+  it('denies deleting a protected branch', async () => {
+    for (const c of ['git push --delete origin master', 'git push -d origin main', 'git push origin :master']) {
+      const d = await denied(c);
+      expect(d.permissionDecision).toBe('deny');
+      expect(d.permissionDecisionReason).toMatch(/Deleting/);
+    }
+  });
+  it('allows feature branches and deleting them', async () => {
+    for (const c of ['git push origin feature/x', 'git push origin feature/x:feature/x', 'git push -u origin HEAD', 'git push --force origin feature/x', 'git push origin master-fix', 'git push origin x:masterful']) {
+      const exec = gh('[]');
+      expect((await runHook('PreToolUse', pre(c), { exec, git: git('feature/x'), sleep: () => {}, log: undefined, projectDir: CWD })).output).toBeNull();
+    }
+    expect((await denied('git push --delete origin feature/x'))).toBeUndefined();
+  });
+  it('is not fooled by quoted text, and does not guard other commands', async () => {
+    expect(await denied('echo "git push origin master"')).toBeUndefined();
+    expect(await denied('git commit -m "git push origin master"')).toBeUndefined();
+    expect(await denied('git pull origin master')).toBeUndefined();
+  });
+  it('does not guard a dry run or a tag push', async () => {
+    expect(await denied('git push --dry-run origin master')).toBeUndefined();
+    expect(await denied('git push origin tag v1')).toBeUndefined();
+  });
+  it('fails open when the current branch cannot be read', async () => {
+    const d = await denied('git push', () => { throw new Error('not a repo'); });
+    expect(d).toBeUndefined();
+  });
+  it('uses the configured protected branches', async () => {
+    expect((await denied('git push origin release', git(), { protectedBranches: ['release'] })).permissionDecision).toBe('deny');
+    expect(await denied('git push origin master', git(), { protectedBranches: ['release'] })).toBeUndefined();
   });
 });

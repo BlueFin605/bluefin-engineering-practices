@@ -11,7 +11,7 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit; it never blocks. |
 | `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
 | `work.scoped` | An AI-DLC intent was created or its repo set changed (`{recordDir, repos, description}`); advisory scope check. |
-| `push.requested` | The agent is about to run `git push` (`PreToolUse`); a push to a branch whose PR already merged is denied. |
+| `push.requested` | The agent is about to run `git push` (`PreToolUse`); a push to, or deletion of, a protected branch is denied, as is a push to a branch whose PR already merged. |
 
 Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `SessionStart` to `session.started {source, repoDir}`, `Stop` to `task.closing`, and `SubagentStop` to `task.closing {agentId, agentType}` (see Subagents below); project adapters are added with `--adapter <module>`.
 
@@ -58,9 +58,9 @@ Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pa
 
 ## push.requested
 
-The built-in core adapter raises `push.requested {repoDir, refs}` on a `PreToolUse` Bash call running `git push` (same exclusions as `pr.changed`: not `--delete`, `--dry-run`, tags-only). `refs` are the non-flag arguments: the remote, then refspecs. The entry script is `core/hooks/pre-tool-use.js`.
+The built-in core adapter raises `push.requested {repoDir, refs}` on a `PreToolUse` Bash call running `git push` (not `--dry-run` or tags-only). `refs` are the non-flag arguments: the remote, then refspecs. A deletion (`--delete`, `-d`, `origin :x`) is raised too, with `deleting: true`, so the guard can refuse it; it never raises `pr.changed`. The command is parsed, not substring-matched (`core/hooks/git-command.js`): quoted text, `&&`/`;` chains, `cd` and `git -C dir` are understood. The entry script is `core/hooks/pre-tool-use.js`.
 
-The default handler (`core/hooks/push-guard.js`) resolves the branches pushed: each refspec's destination (`x`, `HEAD:x` and `src:refs/heads/x` give `x`; tags are skipped), and with no refspec, or a bare `HEAD`, the current branch (`git symbolic-ref --short HEAD` in `repoDir`). For each it runs `gh pr list --head <branch> --state all --json state,number`. If any PR is `OPEN` the push is allowed; otherwise if one is `MERGED` the push is denied with `PR #N for this branch is already merged; start a new branch from the default branch.` (the highest merged number), returned as `hookSpecificOutput.permissionDecision: deny`. No PR or only closed PRs allow. It fails open: a `gh` failure or unreadable output allows the push, logs an escalation (`push guard unavailable: ...`) and shows a `systemMessage`.
+The default handler (`core/hooks/push-guard.js`) resolves the branches pushed: each refspec's destination (`x`, `HEAD:x` and `src:refs/heads/x` give `x`; tags are skipped), and with no refspec, or a bare `HEAD`, the current branch (`git symbolic-ref --short HEAD` in `repoDir`). A branch in `protectedBranches` (config; default `master` and `main`) is denied first, with `Pushing to the protected branch X is not allowed; use a feature branch and a pull request.` (`Deleting ...` for a deletion), force or not. A bare `git push` or `git push origin` is checked against the current branch; if git cannot say (detached HEAD, error, timeout) it is allowed. Otherwise, for each branch it runs `gh pr list --head <branch> --state all --json state,number`. If any PR is `OPEN` the push is allowed; otherwise if one is `MERGED` the push is denied with `PR #N for this branch is already merged; start a new branch from the default branch.` (the highest merged number), returned as `hookSpecificOutput.permissionDecision: deny`. No PR or only closed PRs allow. It fails open: a `gh` failure or unreadable output allows the push, logs an escalation (`push guard unavailable: ...`) and shows a `systemMessage`.
 
 ## work.scoped
 

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { basename, resolve } from 'node:path';
-import { tokenize } from '../shell.js';
+import { shellCommands } from './git-command.js';
 import { GH_TIMEOUT_MS, execWithRetry } from './retry.js';
 
 /**
@@ -17,44 +17,25 @@ const NO_PR = /no pull requests? found/i;
 
 const PR_URL = /https:\/\/[^\s/]+\/([^\s/]+\/[^\s/]+)\/pull\/(\d+)/;
 
-/** Git Bash style `/c/x` paths become `c:/x` on Windows so they resolve. @param {string} p */
-const nativePath = (p) => (process.platform === 'win32' ? p.replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:') : p);
-
 /**
  * Walk the command's segments tracking `cd <dir>`, and find a PR-affecting git/gh invocation.
  * @param {string} command
  * @param {string} cwd
- * @returns {{kind: 'create'|'push', dir: string, refs?: string[]}|undefined} `create` wins over `push`; a push carries its non-flag arguments (`refs`: remote, then refspecs).
+ * @returns {{kind: 'create'|'push', dir: string, refs?: string[], deleting?: boolean}|undefined} `create` wins over `push`; a push carries its non-flag arguments (`refs`: remote, then refspecs) and `deleting` when it removes a remote branch (`--delete`, `-d`, `:x`). Dry runs and tags-only pushes are skipped.
  */
 export function findPrCommand(command, cwd) {
-  let dir = cwd;
-  /** @type {{kind: 'create'|'push', dir: string, refs: string[]}|undefined} */
+  /** @type {{kind: 'create'|'push', dir: string, refs: string[], deleting?: boolean}|undefined} */
   let push;
-  for (const tokens of tokenize(command)) {
-    if (tokens[0] === 'cd' && tokens[1] && tokens[1] !== '-') {
-      dir = resolve(dir, nativePath(tokens[1]));
-    } else if (tokens[0] === 'gh' && tokens[1] === 'pr' && tokens[2] === 'create') {
-      return { kind: 'create', dir };
-    } else if (tokens[0] === 'git' && !push) {
-      let at = 1;
-      let where = dir;
-      while (at < tokens.length && tokens[at].startsWith('-')) {
-        if (tokens[at] === '-C' && tokens[at + 1]) {
-          where = resolve(where, nativePath(tokens[at + 1]));
-          at += 2;
-        } else if (tokens[at] === '-c') {
-          at += 2;
-        } else {
-          at += 1;
-        }
-      }
-      const rest = tokens.slice(at);
-      if (rest[0] !== 'push') continue;
-      const flags = rest.slice(1).filter((t) => t.startsWith('-'));
-      const refs = rest.slice(1).filter((t) => !t.startsWith('-'));
+  for (const c of shellCommands(command, cwd)) {
+    if (c.program === 'gh' && c.args[0] === 'pr' && c.args[1] === 'create') {
+      return { kind: 'create', dir: c.dir };
+    } else if (c.program === 'git' && c.sub === 'push' && !push) {
+      const flags = c.args.filter((t) => t.startsWith('-'));
+      const refs = c.args.filter((t) => !t.startsWith('-'));
       const tagsOnly = flags.includes('--tags') && refs.length <= 1;
-      if (flags.some((f) => f === '--delete' || f === '-d' || f === '--dry-run' || f === '-n') || tagsOnly || refs.slice(1).some((r) => r.startsWith(':'))) continue;
-      push = { kind: 'push', dir: where, refs };
+      if (flags.some((f) => f === '--dry-run' || f === '-n') || tagsOnly) continue;
+      const deleting = flags.some((f) => f === '--delete' || f === '-d') || refs.slice(1).some((r) => r.startsWith(':'));
+      push = { kind: 'push', dir: c.dir, refs, ...(deleting && { deleting }) };
     }
   }
   return push;
@@ -113,7 +94,8 @@ export function mapEvents(hookType, payload, opts = {}) {
   try {
     const found = findPrCommand(command, typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd());
     if (!found) return [];
-    if (hookType === 'PreToolUse') return found.kind === 'push' ? [{ event: 'push.requested', data: { repoDir: found.dir, refs: found.refs ?? [] } }] : [];
+    if (hookType === 'PreToolUse') return found.kind === 'push' ? [{ event: 'push.requested', data: { repoDir: found.dir, refs: found.refs ?? [], ...(found.deleting && { deleting: true }) } }] : [];
+    if (found.kind === 'push' && found.deleting) return []; // deleting a branch changes no pull request
     if (found.kind === 'create') {
       const m = PR_URL.exec(stdoutOf(payload.tool_response));
       if (m) return [{ event: 'pr.changed', data: { repoDir: found.dir, pr: Number(m[2]), url: m[0] } }];

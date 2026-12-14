@@ -1,4 +1,5 @@
 import { defaultExec } from './core-adapter.js';
+import { protectedBranches } from './config.js';
 import { defaultGit } from './dod.js';
 import { execWithRetry } from './retry.js';
 
@@ -20,11 +21,13 @@ export function refspecBranch(refspec) {
  * @param {string[]} refs Non-flag tokens after `push`: remote, then refspecs.
  * @param {string} dir
  * @param {import('./dod.js').GitRunner} git
+ * @param {boolean} [deleting] The push removes remote branches, so the branches named are the ones deleted and there is no current-branch default.
  * @returns {string[]}
  */
-export function pushedBranches(refs, dir, git) {
+export function pushedBranches(refs, dir, git, deleting = false) {
   const specs = refs.slice(1);
   if (specs[0] === 'tag') return [];
+  if (deleting && specs.length === 0) return [];
   const current = () => {
     try {
       const name = git(['symbolic-ref', '--short', '-q', 'HEAD'], dir).trim();
@@ -38,7 +41,8 @@ export function pushedBranches(refs, dir, git) {
 }
 
 /**
- * push.requested (PreToolUse): deny a push to a branch whose pull request has merged and that has no open one.
+ * push.requested (PreToolUse): deny a push to, or deletion of, a protected branch; and a push to a branch
+ * whose pull request has merged and that has no open one.
  * Fails open when `gh` cannot answer, recording an escalation and a `systemMessage`.
  * @param {import('./handlers.js').HandlerContext} ctx
  * @returns {import('./handlers.js').HandlerResult}
@@ -47,7 +51,15 @@ export function pushRequested(ctx) {
   const dir = typeof ctx.data.repoDir === 'string' ? ctx.data.repoDir : ctx.cwd;
   const exec = ctx.exec ?? defaultExec;
   try {
-    const branches = pushedBranches(Array.isArray(ctx.data.refs) ? ctx.data.refs : [], dir, ctx.git ?? defaultGit);
+    const deleting = ctx.data.deleting === true;
+    const branches = pushedBranches(Array.isArray(ctx.data.refs) ? ctx.data.refs : [], dir, ctx.git ?? defaultGit, deleting);
+    const protectedNames = protectedBranches(ctx);
+    const hit = branches.find((b) => protectedNames.includes(b));
+    if (hit) {
+      const verb = deleting ? 'Deleting' : 'Pushing to';
+      return { decision: 'block', reason: `${verb} the protected branch ${hit} is not allowed; use a feature branch and a pull request.`, checks: [{ name: 'push-protected-branch', branch: hit }] };
+    }
+    if (deleting) return { decision: 'allow' };
     for (const branch of branches) {
       const prs = JSON.parse(execWithRetry(exec, 'gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'state,number,isCrossRepository'], dir, ctx))
         .filter((/** @type {any} */ p) => Number.isInteger(p?.number) && p.isCrossRepository !== true); // a fork PR can share the branch name

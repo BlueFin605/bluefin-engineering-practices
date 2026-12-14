@@ -173,10 +173,10 @@ A piece with no `check` is guidance only. For `pr.changed`, text-only pieces bec
 | `pr.changed` | A pull request was opened or its branch was pushed; checks and review re-run. |
 | `plan.written` | A pending `plan.yaml` was written or edited; it is validated, synced and reviewed at once. |
 | `session.started` | A session started, resumed, cleared or compacted; pieces with a `check` run as a repository audit (at most once per repo per 24 hours, never blocking). |
-| `push.requested` | The agent is about to run `git push`; a push to a branch whose PR has already merged is denied. |
+| `push.requested` | The agent is about to run `git push`; a push to, or deletion of, a protected branch (default `master`, `main`; config `protectedBranches`) is denied, as is a push to a branch whose PR has already merged. |
 | `work.scoped` | An AI-DLC intent was created or its repos changed; advisory check that its description does not name a repo outside its scope. |
 
-The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash call running `git push` becomes `push.requested`, which is denied when the branch's PR has already merged (`core/hooks/pre-tool-use.js`, registered under `PreToolUse` above). Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events and `work.scoped`: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
+The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash call running `git push` becomes `push.requested`, which is denied when it targets a protected branch (use a feature branch and a pull request) or the branch's PR has already merged (`core/hooks/pre-tool-use.js`, registered under `PreToolUse` above). Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events and `work.scoped`: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
 
 ## Failure behavior
 
