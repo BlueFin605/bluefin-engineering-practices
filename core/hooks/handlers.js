@@ -334,7 +334,7 @@ async function planWritten(ctx) {
   if (planned.length > 0) result.repos = planned;
   const initiatives = planInitiatives([file]);
   if (initiatives.length > 0) result.initiatives = initiatives;
-  if (rv.block) result.additionalContext = rv.block.replace(/\n\n(Fix the cause and stop again|Stop again to retry[^\n]*)\.?$/, '').replace(/stop again\./g, 'before asking for approval.');
+  if (rv.block) result.additionalContext = rv.block.replace(/\n\n(Fix the cause and stop again|Stop again to retry[^\n]*)\.?$/, '').replace(/ and stop again\./g, ' before asking for approval.');
   if (rv.checks.length > 0) result.checks = rv.checks;
   if (rv.tokens > 0) result.tokens = rv.tokens;
   if (rv.costUsd > 0) result.costUsd = rv.costUsd;

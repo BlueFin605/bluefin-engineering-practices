@@ -285,4 +285,26 @@ describe('plan.approved without keys runs the sync itself', () => {
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
     expect(planOnDisk()).toBe(PLAN);
   });
+
+it('tells the human and the model when the initiative is unconfirmed, and moves nothing', async () => {
+    writePlan(UNKEYED);
+    const { fetch, calls } = mockJira();
+    const r = await defaultHandlers['plan.approved']({
+      event: 'plan.approved', data: { recordDir: 'aidlc/spaces/default/intents/x' }, payload: {}, cwd, stateDir: join(cwd, '.bep'), getPieces: () => [],
+      jira: { site: 'https://x.atlassian.net', credential: 'c', getAuth: () => 'Basic zzz', fetch },
+      repos: [{ project: 'BEP', active: 'init-other' }],
+    });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('not confirmed');
+    expect(r.systemMessage).toContain('Ask the human which initiative');
+    expect(r.additionalContext).toContain('Ask the human which initiative');
+    expect(moved(calls)).toEqual([]);
+  });
+
+  it('tells the human and the model when the sync fails', async () => {
+    writePlan(UNKEYED);
+    const r = await approve({ fetch: mockJira({ failCreate: true }).fetch });
+    expect(r.systemMessage).toContain('sync failed');
+    expect(r.additionalContext).toContain('sync failed');
+  });
 });

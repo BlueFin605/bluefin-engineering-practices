@@ -101,8 +101,8 @@ async function approve(ctx) {
     const sync = await syncPlanFile(ctx, file, rel);
     notes.push(...sync.escalations);
     if (sync.deferred) return { decision: 'allow', escalation: [`plan approved but the hook deadline was reached during the Jira sync of ${rel}; run the sync and move the tickets by hand`, ...notes].join('; '), systemMessage: `plan approved: Jira sync of ${rel} did not finish before the hook deadline` };
-    if (sync.needsInitiative) return { decision: 'allow', escalation: [`plan approved but the initiative in ${rel} is not confirmed, so it was not synced and tickets were not moved. Ask the human which initiative, then sync:\n${sync.error}`, ...notes].join('; ') };
-    if (!sync.ok) return { decision: 'allow', escalation: [`plan approved but plan.yaml has no Jira keys and the sync failed: ${sync.error}; tickets were not moved`, ...notes].join('; ') };
+    if (sync.needsInitiative) return loud(`plan approved but the initiative in ${rel} is not confirmed, so it was not synced and tickets were not moved. Ask the human which initiative, then sync:\n${sync.error}`, notes);
+    if (!sync.ok) return loud(`plan approved but plan.yaml has no Jira keys and the sync failed: ${sync.error}; tickets were not moved`, notes);
     try {
       plan = parse(readFileSync(file, 'utf8'));
     } catch (err) {
@@ -161,4 +161,15 @@ async function approve(ctx) {
   }
   if (problems.length > 0) result.escalation = problems.join('; ');
   return result;
+}
+
+/**
+ * An approval that did nothing must not be silent: besides the logged escalation, tell the human
+ * (systemMessage) and the model (additionalContext, which PostToolUse delivers).
+ * @param {string} message
+ * @param {string[]} notes
+ * @returns {import('./handlers.js').HandlerResult}
+ */
+function loud(message, notes) {
+  return { decision: 'allow', escalation: [message, ...notes].join('; '), systemMessage: message, additionalContext: message };
 }

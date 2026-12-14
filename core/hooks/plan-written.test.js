@@ -105,6 +105,24 @@ describe('plan.written handler (PostToolUse)', () => {
     expect(ok.systemMessage).toBeUndefined();
   });
 
+  it('words the must-fix message cleanly for the approval step', async () => {
+    const out = await run(`${cwd}/${PLAN}`, mockJira(), async () => FAIL);
+    const text = out.output.hookSpecificOutput.additionalContext;
+    expect(text).toContain('Fix plan.yaml before asking for approval.');
+    expect(text).not.toContain('and before asking');
+    expect(text).not.toContain('stop again');
+  });
+
+  it('words the needs-initiative message cleanly for the approval step', async () => {
+    const project = /^project:\s*(\S+)/m.exec(validPlan)?.[1];
+    const jira = { site: 'https://x.atlassian.net', credential: 'c', getAuth: () => 'Basic zzz', fetch: mockJira().fetch };
+    const r = await defaultHandlers['plan.written']({ ...ctxOf(`${cwd}/${PLAN}`), jira, review: async () => PASS, repos: [{ project, active: 'init-someone-else' }] });
+    expect(r.additionalContext).toContain('did not run');
+    expect(r.additionalContext).toContain('Fix plan.yaml before asking for approval.');
+    expect(r.additionalContext).not.toContain('and before asking');
+    expect(r.additionalContext).not.toContain('stop again');
+  });
+
   it('ignores a plan.yaml that is not pending', async () => {
     const jira = mockJira();
     const r = await defaultHandlers['plan.written'](ctxOf(`${cwd}/other/plan.yaml`));
