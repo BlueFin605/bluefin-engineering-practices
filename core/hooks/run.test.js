@@ -121,6 +121,20 @@ describe('runHook', () => {
     }
   });
 
+  it('logs contextChars for an event that injects context, and omits it otherwise', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-ctx-'));
+    try {
+      const log = join(dir, 'log.jsonl');
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'allow', additionalContext: 'x'.repeat(123) }) } });
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'allow' }) } });
+      const [injected, none] = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(injected.contextChars).toBe(123);
+      expect(none.contextChars).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('blocks Stop when the handler blocks', async () => {
     const out = await runHook('Stop', { cwd: process.cwd() }, { handlers: { 'task.closing': () => ({ decision: 'block', reason: 'not done' }) } });
     expect(out.output).toEqual({ decision: 'block', reason: 'not done' });

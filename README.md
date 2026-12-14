@@ -176,6 +176,7 @@ Plan task `owner` values are now `claude` | `human`. A `plan.yaml` using any oth
 |---|---|
 | `npm test` | Unit tests (vitest). |
 | `npm run lint` | ESLint. |
+| `npm run context:size -- [--group <label>] <file or glob>...` | Counts the tokens a set of files loads into context (`--follow-imports` follows `@path` lines, `--import-root <dir>` resolves misses against a project root, `--description-only` counts skill frontmatter, `--json`). Uses the Anthropic token counting API when `ANTHROPIC_API_KEY` is set, else characters / 4; it prints which. |
 | `npm run test:jira` | Integration tests against a live Jira site. Needs credentials. |
 | `npm run test:reviewer` | Reviewer tests that call a real `claude -p`. Uses tokens. |
 | `node core/log-summary.js --log <file> [--since <ISO date>] [--initiative <label>] [--repo <name>] [--json]` | Markdown report (or the summary as JSON with `--json`; `--initiative` and `--repo` keep only events concerning that initiative or repo) over the event log: events, blocks, escalations, durations (mean, median, nearest-rank p90, max, count over 30 s), tokens and cost. Tag lines are not events: the report adds "False positives" and "Untagged blocks" columns (tags join to blocks by `ts`, regardless of `--since`, `--initiative` and `--repo`) and an "Untagged blocks" list with each block's `ts` and logged `reason`, so the retro knows what to classify. |

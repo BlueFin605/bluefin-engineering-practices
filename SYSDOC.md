@@ -19,6 +19,7 @@ flowchart LR
 
 | Path | Role |
 |---|---|
+| `core/context-size.js` | Generic context-size measurer: tokens (API count, else chars / 4) for files, globs, `@` import chains and skill descriptions, grouped. |
 | `core/hooks/stop.js`, `post-tool-use.js` | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
 | `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. |
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
@@ -83,7 +84,7 @@ An adapter is an ES module exporting `mapEvents(hookType, payload, opts)` that r
 
 ## Log
 
-One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision` (`allow`, `block` or `deferred`), `durationMs`, and optionally `tokens`, `costUsd`, `escalation`. Escalations are how every fail-open path and loop-guard give-up stay visible. A log write failure only warns. Hook state files (pending plans, review results, DoD cache) sit beside the log.
+One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision` (`allow`, `block` or `deferred`), `durationMs`, and optionally `contextChars` (characters of text the event injected as context; absent when none), `tokens`, `costUsd`, `escalation`. Escalations are how every fail-open path and loop-guard give-up stay visible. A log write failure only warns. Hook state files (pending plans, review results, DoD cache) sit beside the log.
 
 ## Operational notes
 

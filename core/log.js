@@ -14,6 +14,7 @@ import { basename, dirname, join, parse, resolve } from 'node:path';
  * @property {unknown[]} checks Check results run for this event.
  * @property {'allow'|'block'|'deferred'} decision `deferred`: allowed while a still-running subagent's failing files were reported, not enforced.
  * @property {number} durationMs
+ * @property {number} [contextChars] Characters of practice text this event injected into the agent's context; omitted when it injected none.
  * @property {number} [tokens]
  * @property {number} [costUsd] Reported cost of any model call made for this event.
  * @property {string} [escalation] Why a human or a stronger reviewer was needed.

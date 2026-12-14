@@ -220,6 +220,7 @@ export async function runHook(hookType, payload, config = {}) {
       checks: result.checks ?? [],
       decision: result.decision,
       durationMs: Math.round(performance.now() - started),
+      ...(result.additionalContext && { contextChars: result.additionalContext.length }),
       ...(result.tokens !== undefined && { tokens: result.tokens }),
       ...(result.costUsd !== undefined && { costUsd: result.costUsd }),
       ...(result.escalation !== undefined && { escalation: result.escalation }),
