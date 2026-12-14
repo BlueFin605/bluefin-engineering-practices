@@ -5,8 +5,9 @@ import { appendLog, REASON_MAX, repoName, truncate } from '../log.js';
 import { initiativeOfRepo } from './initiative.js';
 import { mapEvents as coreMapEvents } from './core-adapter.js';
 import { contextHandler, defaultHandlers } from './handlers.js';
+import { deliversAsContext, deliversInReason, eventGuidance, reasonGuidance, sessionGuidance } from './guidance.js';
 import { DEFAULT_DEADLINE_MS } from './limits.js';
-import { projectRoot, readJson, writeJsonAtomic } from '../state.js';
+import { findProjectRoot, projectRoot, readJson, writeJsonAtomic } from '../state.js';
 import { defaultGit, scanRepos } from './dod.js';
 import { startAgent, stopAgent } from './agents.js';
 import { finalizeSession, hasBaseline, recordEdit, recordSnapshot, takeHeads, takeSnapshot } from './session-files.js';
@@ -20,7 +21,7 @@ import { rmSync } from 'node:fs';
  * @property {string[]} [packs]
  * @property {string[]} [profiles]
  * @property {string} [log]
- * @property {string} [projectDir] Claude Code project directory (CLAUDE_PROJECT_DIR): anchors hook state and relative event paths; default the payload cwd.
+ * @property {string} [projectDir] Claude Code project directory (CLAUDE_PROJECT_DIR): anchors hook state and relative event paths; default the outermost repository holding the payload cwd (see `findProjectRoot`).
  * @property {{site: string, credential: string}} [jira] Jira site and credential name for handlers that touch Jira.
  * @property {import('./initiative.js').RepoInitiatives[]} [repos] Per-repo Jira initiative config (see `--repo-config-dir`).
  * @property {string} [jiraProblem] Why `jira` is unset although a Jira config was named; shown to the human once per distinct problem.
@@ -110,25 +111,48 @@ function jiraProblemNotice(stateDir, problem) {
 }
 
 /**
+ * Show a notice once per distinct text: a marker in the state dir holds the last text shown; a new or
+ * changed text returns it and rewrites the marker, an empty text clears it.
+ * @param {string} stateDir
+ * @param {string} name Marker file name.
+ * @param {string} text
+ * @returns {boolean} Whether to show the text now.
+ */
+function showOnce(stateDir, name, text) {
+  const marker = join(stateDir, name);
+  try {
+    if (!text) {
+      rmSync(marker, { force: true });
+      return false;
+    }
+    if (readJson(marker, {}).text === text) return false;
+    writeJsonAtomic(marker, { text });
+  } catch {
+    // A marker we cannot write must not hide the notice: show it (possibly again).
+  }
+  return Boolean(text);
+}
+
+/**
  * Show ignored bad config values once per distinct set (same marker scheme as the Jira problem).
  * @param {string} stateDir
  * @param {string[]|undefined} warnings
  * @returns {string|undefined} The systemMessage to show, if any.
  */
 function configWarningNotice(stateDir, warnings) {
-  const marker = join(stateDir, 'config-warnings.json');
   const text = (warnings ?? []).join('; ');
-  try {
-    if (!text) {
-      rmSync(marker, { force: true });
-      return undefined;
-    }
-    if (readJson(marker, {}).text === text) return undefined;
-    writeJsonAtomic(marker, { text });
-  } catch {
-    // A marker we cannot write must not hide the warning: show it (possibly again).
-  }
-  return `bep: ignored bad config (${text}). The defaults apply.`;
+  return showOnce(stateDir, 'config-warnings.json', text) ? `bep: ignored bad config (${text}). The defaults apply.` : undefined;
+}
+
+/**
+ * Show piece loading warnings (a bad `source:`) once per distinct set, like `configWarningNotice`.
+ * @param {string} stateDir
+ * @param {string[]} warnings
+ * @returns {string|undefined}
+ */
+function pieceWarningNotice(stateDir, warnings) {
+  const text = [...new Set(warnings)].map((w) => `bep: ${w}`).join('\n');
+  return showOnce(stateDir, 'piece-warnings.json', text) ? text : undefined;
 }
 
 /**
@@ -184,7 +208,7 @@ export async function runHook(hookType, payload, config = {}) {
   const deadline = Date.now() + (config.deadlineMs ?? DEFAULT_DEADLINE_MS);
   const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
   const repo = repoName(cwd);
-  const projectDir = config.projectDir || cwd;
+  const projectDir = config.projectDir || findProjectRoot(cwd);
   const stateDir = config.log ? dirname(config.log) : join(projectDir, '.bep');
   const handlers = { ...defaultHandlers, ...config.handlers };
   const log = (/** @type {object} */ entry) => {
@@ -227,8 +251,22 @@ export async function runHook(hookType, payload, config = {}) {
     },
   }));
 
+  /** Piece ids already delivered in this run's output. */
+  const delivered = new Set();
+  /** Guidance never decides anything: a fault loading or rendering it only drops the text. @param {() => string} make */
+  const guidance = (make) => {
+    try {
+      return make();
+    } catch (err) {
+      process.stderr.write(`bep: practice guidance unavailable: ${err instanceof Error ? err.message : err}\n`);
+      return '';
+    }
+  };
+
   /** @type {HandlerResult[]} */
   const results = [];
+  /** @type {Array<{event: string, data: Record<string, any>, result: HandlerResult}>} */
+  const handled = [];
   const notice = jiraProblemNotice(stateDir, config.jiraProblem);
   if (notice) {
     log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `jira config problem: ${config.jiraProblem}` });
@@ -243,11 +281,18 @@ export async function runHook(hookType, payload, config = {}) {
     const started = performance.now();
     /** @type {HandlerResult} */
     let result;
+    const handler = handlers[event];
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands });
+      result = await (handler ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
+    }
+    // A registered handler uses only the pieces it needs (usually those with a `check`); the event's
+    // text pieces still reach the model on hooks that take context (see guidance.js).
+    if (handler && deliversAsContext(hookType, event)) {
+      const text = guidance(() => eventGuidance(getPieces(), event, { changedFiles: data.changedFiles, seen: delivered }));
+      if (text) result = { ...result, additionalContext: [result.additionalContext, text].filter(Boolean).join('\n\n') };
     }
     const named = [...new Set((result.repos ?? []).filter((n) => typeof n === 'string' && n))];
     // Plan events carry their plan's own initiative; others take each repo's branch-mapped or active one.
@@ -270,8 +315,23 @@ export async function runHook(hookType, payload, config = {}) {
       ...(typeof why === 'string' && why !== '' && { reason: truncate(why, REASON_MAX) }),
     });
     results.push(result);
+    handled.push({ event, data, result });
   }
-  if (pieceWarnings.length > 0) results.push({ decision: 'allow', systemMessage: pieceWarnings.map((w) => `bep: ${w}`).join('\n') });
+  // Pieces on the gated events reach the model once per session, here, and again in any deny or block reason.
+  if (hookType === 'SessionStart') {
+    const text = guidance(() => sessionGuidance(getPieces()));
+    if (text) results.push({ decision: 'allow', additionalContext: text });
+  }
+  for (const { event, data, result } of handled) {
+    if (result.decision !== 'block' || !deliversInReason(hookType, event)) continue;
+    const text = guidance(() => reasonGuidance(getPieces(), event, { changedFiles: data.changedFiles, seen: delivered }));
+    if (text) result.reason = `${result.reason ?? 'blocked'}\n\n${text}`;
+  }
+  // Warnings come from loading the pieces; when this run did not load them, the last notice stands.
+  if (pieces !== undefined) {
+    const pieceNotice = pieceWarningNotice(stateDir, pieceWarnings);
+    if (pieceNotice) results.push({ decision: 'allow', systemMessage: pieceNotice });
+  }
   // A subagent that is blocked keeps running (and keeps deferring); only a clean stop retires it.
   try {
     if (hookType === 'SubagentStop' && !results.some((r) => r.decision === 'block')) stopAgent(agentCtx, payload);

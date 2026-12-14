@@ -69,9 +69,10 @@ describe('session.started audit', () => {
     expect(runs()).toBe(1);
   });
 
-  it('says nothing when the audit passes, and logs an allow', async () => {
+  it('reports no audit problem when the audit passes, and logs an allow', async () => {
     const r = await start();
-    expect(r.output).toBeNull();
+    // Only the session guidance is delivered: no audit report.
+    expect(r.output.hookSpecificOutput.additionalContext).not.toContain('Repository audit');
     expect(runs()).toBe(1);
     const lines = readFileSync(`${state}/events.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(lines[0]).toMatchObject({ event: 'session.started', decision: 'allow' });
@@ -97,7 +98,7 @@ describe('session.started audit', () => {
   it('skips a repo whose origin is not on GitHub', async () => {
     git(['remote', 'set-url', 'origin', 'https://example.org/acme/widgets.git']);
     const r = await start();
-    expect(r.output).toBeNull();
+    expect(r.output.hookSpecificOutput.additionalContext).not.toContain('Repository audit');
     expect(runs()).toBe(0);
   });
 
@@ -133,7 +134,8 @@ describe('session.started audit', () => {
   it('does not block or write audit state when no piece carries a check', async () => {
     rmSync(`${base}/pack/audit.md`);
     const r = await start();
-    expect(r.output).toBeNull();
+    expect(r.output.decision).toBeUndefined();
+    expect(r.output.hookSpecificOutput.additionalContext).toContain('## Practice: other');
     expect(existsSync(`${state}/repo-audit.json`)).toBe(false);
   });
 });

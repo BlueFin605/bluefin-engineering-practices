@@ -101,7 +101,7 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
 }
 ```
 
-`SessionStart` is optional: with it, pieces on `session.started` run as a repository audit (at most once per repo per 24 hours, never blocking; a failure is reported to the model to pass on) and the session's dirty-file baseline is taken before the first tool call. `SubagentStart` and `SubagentStop` are optional: with them, a failing check in files a still-running background subagent is editing does not block the main agent's Stop (it is reported and logged as `deferred`), and the subagent is gated when it stops. Without them everything behaves as before.
+`SessionStart` is optional but recommended: with it, the guidance of the pieces on `session.started`, `task.closing`, `action.requested` and `push.requested` reaches the agent at the start of each session (without it, only deny and block reasons carry it); pieces on `session.started` with a `check` run as a repository audit (at most once per repo per 24 hours, never blocking; a failure is reported to the model to pass on) and the session's dirty-file baseline is taken before the first tool call. `SubagentStart` and `SubagentStop` are optional: with them, a failing check in files a still-running background subagent is editing does not block the main agent's Stop (it is reported and logged as `deferred`), and the subagent is gated when it stops. Without them everything behaves as before.
 
 Keep the hook `timeout` (seconds) above `deadlineMs` (see Config), so the hook stops its own work before Claude Code would kill it.
 
@@ -163,10 +163,17 @@ Changed code passes the project's linter before work is called done.
 | `events` | yes | Events the piece applies to. |
 | `paths` | no | Globs matched against changed files. Omitted means the piece applies whatever changed. |
 | `check` | no | Shell command. Exit code 0 passes. Run in the nearest directory holding a `package.json` or `*.csproj`. |
+| `source` | no | `<path>[#<heading>]`: load the guidance text from a markdown file, path relative to the project root (a path outside it is refused). `#<heading>` selects the section from the first heading whose text equals it exactly (after trimming; case-sensitive; headings in fenced code blocks ignored) to the next heading of the same or higher level; without it the whole file minus its frontmatter is used. The piece's own body, if any, follows the sourced text. The project root is `CLAUDE_PROJECT_DIR`, else the outermost repository holding the hook's cwd (a submodule's superproject). A missing file or heading logs a warning, shows a `systemMessage` naming the piece and path once (again only when the set of warnings changes), and falls back to the piece's own body. |
 
-| `source` | no | `<path>[#<heading>]`: load the guidance text from a markdown file, path relative to the project root (a path outside it is refused). `#<heading>` selects the section from the first heading whose text equals it exactly (after trimming; case-sensitive; headings in fenced code blocks ignored) to the next heading of the same or higher level; without it the whole file minus its frontmatter is used. The piece's own body, if any, follows the sourced text. A missing file or heading logs a warning, shows a `systemMessage` naming the piece and path, and falls back to the piece's own body. |
+A piece with no `check` is guidance only. Its text reaches the agent through whatever channel the hook type has:
 
-A piece with no `check` is guidance only. For `pr.changed`, text-only pieces become items in the reviewer's checklist.
+| Pieces on | Delivered |
+|---|---|
+| `session.started`, `task.closing`, `action.requested`, `push.requested` | At every `SessionStart` (startup, resume, clear, compact) as context, with or without a `check`, grouped by event; a path-scoped piece names its globs. Text-only pieces are also appended to a Stop block reason (`task.closing`) or a PreToolUse deny reason (`action.requested`, `push.requested`). An allowed stop or command adds nothing. |
+| `pr.changed` | As items in the reviewer's checklist. |
+| any other event (`plan.drafted`, `plan.written`, `work.scoped`, ...) | As `PostToolUse` context when the event fires, matched on its changed files. |
+
+Each output lists a piece once and is capped (8000 characters at `SessionStart`, 3000 per reason), naming any pieces left out. Details: [core/events.md](core/events.md#when-piece-text-reaches-the-agent).
 
 ## Events
 
