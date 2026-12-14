@@ -28,7 +28,7 @@ flowchart LR
 | `core/hooks/agents.js`, `subagent-start.js`, `subagent-stop.js` | Running-subagent registry (`agents.json`) and the `SubagentStart`/`SubagentStop` entry scripts. |
 | `core/hooks/session-files.js` | Per-session list of files edited (`session-files.json`): `sessionFiles(ctx)` is what the gate reads. |
 | `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`. |
-| `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff, post one comment. |
+| `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff (even when a check failed), post one comment. |
 | `core/hooks/limits.js` | Default timeouts and deadline helper. |
 | `core/loader/` | Parses pieces and selects them by event and changed paths. |
 | `core/gates/` | Runs piece checks with per-check timeout and the run deadline. |
