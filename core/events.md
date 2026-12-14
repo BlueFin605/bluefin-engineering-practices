@@ -7,7 +7,7 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `plan.drafted` | A work plan has been written or changed and needs its format check, sync and review. |
 | `plan.approved` | A human approved the plan; its tickets can move to `Ready`. |
 | `plan.written` | A pending `plan.yaml` was written or edited (`PostToolUse`); it is validated, synced and reviewed at once. |
-| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule) on the files this session edited. |
+| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, typecheck, branch rule) on the files this session edited. |
 | `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit; it never blocks. |
 | `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
 | `action.requested` | The agent is about to run a Bash command (`PreToolUse`); a human-only command (`gh pr merge`, `gh workflow run`, `gh api .../dispatches`, config `humanOnlyCommands`) is denied. |

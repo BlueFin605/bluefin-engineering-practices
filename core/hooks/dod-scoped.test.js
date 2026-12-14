@@ -76,6 +76,16 @@ describe('Stop gate scoped to the session', () => {
     expect(ran()).toEqual(['pkgA']);
   });
 
+  it('a lint piece and a typecheck piece each run once, then both stay cached when nothing changed', async () => {
+    write('pkgA/a.js', 'x\n');
+    edited('pkgA/a.js');
+    const two = [piece(rec(), { id: 'lint' }), piece(rec(), { id: 'typecheck', check: `${rec()} typecheck` })];
+    expect((await stop(two)).decision).toBe('allow');
+    expect(ran()).toEqual(['pkgA', 'pkgA']);
+    expect((await stop(two)).decision).toBe('allow');
+    expect(ran()).toEqual(['pkgA', 'pkgA']);
+  });
+
   it('editing one file re-runs only its package; another file in a cached package stays cached', async () => {
     write('pkgA/a.js', 'x\n');
     write('pkgB/b.js', 'y\n');

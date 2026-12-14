@@ -129,8 +129,8 @@ describe('shipped definition-of-done selection', () => {
   const withCheck = (event) =>
     selectPieces(loadPieces([dod]), { event, changedFiles: files }).filter((p) => p.check).map((p) => `${p.id}:${p.check}`);
 
-  it('task.closing selects lint only', () => {
-    expect(withCheck('task.closing')).toEqual(['lint:npm run lint']);
+  it('task.closing selects lint and typecheck', () => {
+    expect(withCheck('task.closing').sort()).toEqual(['lint:npm run lint', 'typecheck:npm run typecheck']);
   });
 
   it('pr.changed selects unit-tests', () => {

@@ -4,7 +4,7 @@ events: [pr.changed]
 paths: ["**/*.{ts,js}"]
 check: npm test
 ---
-Changed code is covered by tests, and the suite passes before the pull request is reviewed. This runs when a pull request is opened or pushed (`pr.changed`), not at the end of every turn: the turn-end gate runs lint only.
+Changed code is covered by tests, and the suite passes before the pull request is reviewed. This runs when a pull request is opened or pushed (`pr.changed`), not at the end of every turn: the turn-end gate runs lint and typecheck only.
 
 - Add or update tests for every behaviour change; a bug fix gets a regression test.
 - Run the suite for each package you touched and fix failures rather than skipping tests.

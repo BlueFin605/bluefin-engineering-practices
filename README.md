@@ -4,9 +4,9 @@ AI-focused engineering practices, plus the hooks and adapters that load and enfo
 
 ## What you get
 
-- **Definition-of-Done gate.** On `Stop`, the files the session edited select the matching practices and their fast checks (lint) run; the agent cannot end its turn while one fails. Dirty files from other sessions or unrelated packages are ignored (a session with neither tracked edits nor a baseline, such as one started before the hook was installed, is gated on every changed file). A branch rule blocks commits on `master`/`main` that are not on origin. The slow checks (unit tests) run later, on the pull request.
+- **Definition-of-Done gate.** On `Stop`, the files the session edited select the matching practices and their fast checks (lint, typecheck) run; the agent cannot end its turn while one fails. Dirty files from other sessions or unrelated packages are ignored (a session with neither tracked edits nor a baseline, such as one started before the hook was installed, is gated on every changed file). A branch rule blocks commits on `master`/`main` that are not on origin. The slow checks (unit tests) run later, on the pull request.
 - **Work-breakdown practice.** The agent writes a machine-readable `plan.yaml` (epic, stories, tasks). The format is validated, synced to Jira, and reviewed by an LLM reviewer.
-- **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run (the lint checks again, plus the unit tests) and the diff is reviewed against a checklist; the reviewer is told the repository's visibility (public, private, or unknown, treated as public) so public-only rules apply correctly; the verdict is posted as one PR comment.
+- **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run (the lint and typecheck checks again, plus the unit tests) and the diff is reviewed against a checklist; the reviewer is told the repository's visibility (public, private, or unknown, treated as public) so public-only rules apply correctly; the verdict is posted as one PR comment.
 - **Human-only actions.** A `PreToolUse` check denies `gh pr merge`, `gh workflow run`, `gh api` calls to a `/dispatches` path, and any extra commands listed in config `humanOnlyCommands`. The denial names `humanOwner` (else "a human") and tells the agent to raise a human task. Commands are parsed, so `echo "gh pr merge"` and `gh pr view` are allowed.
 - **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report. Each line also carries `contextChars` (characters of practice text the event injected) when it injected any. A block or escalation line also carries a short `reason` (first 300 characters), and a reviewer check lists up to 5 must-fix findings (`mustFixFindings`, messages cut to 200 characters, with the `itemId` when the reviewer gave one; a `confirmation` object appears when a single-item failure was re-run). Each line's `repo` is the repo the event was about (a worktree resolves to its main repo); an event that concerned several repos also carries a `repos` array and counts once in each under "By repo". Each line also carries the `initiative` the event belonged to (a plan event's own; otherwise the repo's branch-mapped or active initiative from `--repo-config-dir`), with an `initiatives` array when there is more than one; it is omitted when unknown.
 
@@ -207,7 +207,7 @@ Plan task `owner` values are now `claude` | `human`. A `plan.yaml` using any oth
 
 ## Practices included
 
-`practices/definition-of-done` (branch rule, protected default branch, human-only actions, lint, unit tests on the PR, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
+`practices/definition-of-done` (branch rule, protected default branch, human-only actions, lint, typecheck, unit tests on the PR, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
 
 ## License
 
