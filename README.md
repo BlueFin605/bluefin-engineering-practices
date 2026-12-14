@@ -147,7 +147,7 @@ Plan task `owner` values are now `claude` | `human`. A `plan.yaml` using any oth
 
 ## Practices included
 
-`practices/definition-of-done` (branch rule, protected default branch, lint, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
+`practices/definition-of-done` (branch rule, protected default branch, lint, unit tests on the PR, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
 
 ## License
 

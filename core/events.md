@@ -6,8 +6,8 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 |---|---|
 | `plan.drafted` | A work plan has been written or changed and needs its format check, sync and review. |
 | `plan.approved` | A human approved the plan; its tickets can move to `Ready`. |
-| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs. |
-| `pr.changed` | A pull request was opened or its branch was pushed; checks and code review re-run. |
+| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule). |
+| `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
 
 Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `Stop` to `task.closing`; project adapters are added with `--adapter <module>`.
 
@@ -46,7 +46,7 @@ The built-in core adapter raises `pr.changed {repoDir, pr, url}` on a `PostToolU
 The default `pr.changed` handler:
 
 1. Lists the PR's files (`gh pr diff --name-only`) and re-runs the `task.closing` checks for them (cached in `dod-pr.json`). A failure blocks and no review runs.
-2. Runs the `pr.changed` pieces that carry a `check`. A failure blocks.
+2. Runs the `pr.changed` pieces that carry a `check` (the unit-test suites) against the PR's files, in the nearest package of each. A failure blocks, and no review runs after it.
 3. Sends the PR diff (`gh pr diff`, truncated to `prDiffLimit` characters, default 200000, BEP_CONFIG key `prDiffLimit`) to the reviewer with `practices/definition-of-done/code-review-checklist.md` plus the text-only `pr.changed` pieces as checklist items.
 4. Posts one `gh pr comment` grouped by must-fix / should-fix / note (a comment failure is an escalation). A must-fix, or an unavailable reviewer, blocks. `PostToolUse` has no real "block": the `{decision: 'block', reason}` response is shown to the model as feedback.
 

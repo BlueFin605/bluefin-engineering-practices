@@ -1,6 +1,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadPieces, parsePiece, renderContext, selectPieces } from './index.js';
 
@@ -119,5 +120,20 @@ describe('renderContext', () => {
 
   it('returns empty string for no pieces', () => {
     expect(renderContext([])).toBe('');
+  });
+});
+
+describe('shipped definition-of-done selection', () => {
+  const dod = fileURLToPath(new URL('../../practices/definition-of-done', import.meta.url));
+  const files = ['pkg/src/a.ts'];
+  const withCheck = (event) =>
+    selectPieces(loadPieces([dod]), { event, changedFiles: files }).filter((p) => p.check).map((p) => `${p.id}:${p.check}`);
+
+  it('task.closing selects lint only', () => {
+    expect(withCheck('task.closing')).toEqual(['lint:npm run lint']);
+  });
+
+  it('pr.changed selects unit-tests', () => {
+    expect(withCheck('pr.changed')).toEqual(['unit-tests:npm test']);
   });
 });

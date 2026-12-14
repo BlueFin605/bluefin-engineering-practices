@@ -48,7 +48,7 @@ Pieces are markdown files with YAML frontmatter (`id`, `events`, optional `paths
 
 ## Gates
 
-`task.closing` scans the repo and its initialised submodules with a few cheap `git status` calls, fingerprints the state, and allows immediately when nothing changed. Otherwise it runs each matching piece's `check` in the nearest package directory, caches the passing diff hash (an unchanged diff is not re-checked), and blocks with the failing output tail. The branch rule blocks unpushed commits on `master`/`main`. The same checks re-run for a PR's files on `pr.changed`.
+`task.closing` scans the repo and its initialised submodules with a few cheap `git status` calls, fingerprints the state, and allows immediately when nothing changed. Otherwise it runs each matching piece's `check` (lint by default; the unit-test suites are `pr.changed` pieces, so Stop never runs `npm test`) in the nearest package directory, caches the passing diff hash (an unchanged diff is not re-checked), and blocks with the failing output tail. The branch rule blocks unpushed commits on `master`/`main`. The same checks re-run for a PR's files on `pr.changed`, followed by the `pr.changed` pieces that carry a check (unit tests).
 
 **Session scoping.** When the session has tracked files (`sessionFiles(ctx)`, see below), the gate only considers changed files the session edited; unrelated dirty files and packages are ignored, and the branch rule only looks at repos holding a session file. With no tracked files (hook installed mid-session, no `session_id`) it falls back to every changed file. `pr.changed` never scopes: it uses the PR's full file list and its own `dod-pr.json`.
 
