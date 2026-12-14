@@ -4,12 +4,32 @@ import { join } from 'node:path';
 import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { parse } from 'yaml';
 import { checkInitiative, currentBranch } from './initiative.js';
+import { repoOf } from '../log.js';
 import { syncPlan } from '../../practices/work-breakdown/jira-sync.js';
 
 /**
  * @typedef {{hash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], syncedHash?: string}} PlanReviewState
  *   `syncedHash` is the plan.yaml hash after its last complete Jira sync.
  */
+
+/**
+ * The repo a plan is about: the repo configured for the plan's `project` key, else the repo
+ * holding the plan file.
+ * @param {import('./handlers.js').HandlerContext} ctx
+ * @param {string} file Absolute plan.yaml path.
+ * @returns {string[]} The repo name, or none when it cannot be told.
+ */
+export function planRepos(ctx, file) {
+  let project;
+  try {
+    project = parse(readFileSync(file, 'utf8'))?.project;
+  } catch {
+    // An unreadable plan still has a location.
+  }
+  const configured = typeof project === 'string' ? ctx.repos?.find((r) => r.project === project)?.repo : undefined;
+  const name = configured ?? repoOf(file);
+  return name ? [name] : [];
+}
 
 /** @param {import('./handlers.js').HandlerContext} ctx */
 const reviewsFile = (ctx) => join(stateDirOf(ctx), 'reviews.json');

@@ -384,6 +384,21 @@ describe('pr.changed through runHook', () => {
   });
 });
 
+describe('pr.changed repo', () => {
+  it('reports the origin repo name from gh, not the folder the PR was checked out in', async () => {
+    const gh = mockGh({ repoView: { nameWithOwner: 'acme/widgets', visibility: 'PRIVATE' } });
+    const r = await prChanged(gh, reviewer(PASS));
+    expect(r.repos).toEqual(['widgets']);
+  });
+
+  it('falls back to the repo containing repoDir when gh cannot say', async () => {
+    mkdirSync(join(root, '.git'));
+    const gh = mockGh();
+    const r = await prChanged(gh, reviewer(PASS));
+    expect(r.repos).toEqual([root.split('/').pop()]);
+  });
+});
+
 describe('pr.changed repo audit advisory', () => {
   it('adds the last session audit result to the PR comment without blocking', async () => {
     const { writeFileSync: wf, mkdirSync: mk } = await import('node:fs');

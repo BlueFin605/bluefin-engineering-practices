@@ -33,6 +33,19 @@ const writePlanYaml = (text, dir = PLAN_DIR) => {
   writeFileSync(join(cwd, dir, 'plan.yaml'), text);
 };
 
+describe('plan repos', () => {
+  it('names the repo configured for the plan project, else the repo holding the plan', () => {
+    mkdirSync(`${cwd}/.git`);
+    mkdirSync(`${cwd}/${PLAN_DIR}`, { recursive: true });
+    writeFileSync(`${cwd}/${PLAN_DIR}/plan.yaml`, validPlan);
+    const project = /^project:\s*(\S+)/m.exec(validPlan)[1].replace(/['"]/g, '');
+    const data = { planYamlPath: `${PLAN_DIR}/plan.yaml` };
+    expect(defaultHandlers['plan.drafted'](ctx('plan.drafted', data)).repos).toEqual([cwd.split('/').pop()]);
+    const mapped = { ...ctx('plan.drafted', data), repos: [{ repo: 'target-repo', project }] };
+    expect(defaultHandlers['plan.drafted'](mapped).repos).toEqual(['target-repo']);
+  });
+});
+
 describe('plan.drafted', () => {
   it('injects the work-breakdown piece and records the plan.yaml as pending', () => {
     const r = draft();

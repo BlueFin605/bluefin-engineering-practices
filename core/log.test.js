@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { appendLog, repoName } from './log.js';
+import { appendLog, repoFromSlug, repoName, repoOf } from './log.js';
 
 let root;
 beforeEach(() => {
@@ -38,5 +38,52 @@ describe('repoName', () => {
     mkdirSync(join(root, 'plain'));
     expect(existsSync(join(root, '.git'))).toBe(false);
     expect(repoName(join(root, 'plain'))).toBe('plain');
+  });
+});
+
+/** A main checkout `<name>` with its `.git` directory, and a linked worktree `<wt>` pointing back at it. */
+function worktreeOf(name, wt) {
+  const main = join(root, name);
+  mkdirSync(join(main, '.git', 'worktrees', wt), { recursive: true });
+  writeFileSync(join(main, '.git', 'worktrees', wt, 'commondir'), '../..\n');
+  const dir = join(root, wt);
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(join(dir, '.git'), `gitdir: ${join(main, '.git', 'worktrees', wt)}\n`);
+  return dir;
+}
+
+describe('repoOf', () => {
+  it('resolves a linked worktree to the main working tree, not the worktree folder', () => {
+    const wt = worktreeOf('widgets', 'fix-widgets');
+    expect(repoOf(join(wt, 'src'))).toBe('widgets');
+    expect(repoName(join(wt, 'src'))).toBe('widgets');
+  });
+
+  it('resolves a submodule worktree to the origin remote name', () => {
+    const common = join(root, 'super', '.git', 'modules', 'lib');
+    mkdirSync(join(common, 'worktrees', 'lib-wt'), { recursive: true });
+    writeFileSync(join(common, 'config'), '[core]\n\tbare = false\n[remote "origin"]\n\turl = git@example.com:acme/lib.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n');
+    writeFileSync(join(common, 'worktrees', 'lib-wt', 'commondir'), '../..');
+    mkdirSync(join(root, 'lib-wt'));
+    writeFileSync(join(root, 'lib-wt', '.git'), `gitdir: ${join(common, 'worktrees', 'lib-wt')}`);
+    expect(repoOf(join(root, 'lib-wt'))).toBe('lib');
+  });
+
+  it('keeps a plain submodule checkout under its own name and takes a file that does not exist', () => {
+    mkdirSync(join(root, 'sub', 'a'), { recursive: true });
+    writeFileSync(join(root, 'sub', '.git'), 'gitdir: ../elsewhere/.git/modules/sub');
+    expect(repoOf(join(root, 'sub', 'a', 'new-file.ts'))).toBe('sub');
+  });
+
+  it('is null outside any repo', () => {
+    mkdirSync(join(root, 'plain'));
+    expect(repoOf(join(root, 'plain'))).toBeNull();
+  });
+});
+
+describe('repoFromSlug', () => {
+  it('takes the repo part of owner/name', () => {
+    expect(repoFromSlug('acme/widgets')).toBe('widgets');
+    expect(repoFromSlug('widgets')).toBeUndefined();
   });
 });

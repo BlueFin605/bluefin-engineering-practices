@@ -15,6 +15,7 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {string} ts
  * @property {string} event
  * @property {string} [repo]
+ * @property {string[]} [repos] Every repo the event concerned; when present it replaces `repo`.
  * @property {'allow'|'block'|'deferred'} [decision]
  * @property {number} [durationMs]
  * @property {number} [tokens]
@@ -122,6 +123,15 @@ function parseLine(line) {
   return /** @type {Entry} */ (value);
 }
 
+/**
+ * @param {Entry} e
+ * @returns {string[]} The repos the event concerned: `repos` when it names any, else `repo`, else `-`.
+ */
+function repoKeys(e) {
+  const named = Array.isArray(e.repos) ? e.repos.map(present).filter((v) => v !== null) : [];
+  return named.length > 0 ? named : [present(e.repo) ?? '-'];
+}
+
 /** A duration over this many milliseconds counts as slow. */
 const SLOW_MS = 30000;
 
@@ -180,17 +190,18 @@ function aggregate(key, entries) {
 
 /**
  * @param {Entry[]} entries
- * @param {(e: Entry) => string} keyOf
+ * @param {(e: Entry) => string|string[]} keyOf One key per entry, or several: the entry then counts in each group once.
  * @returns {Aggregate[]}
  */
 function groupBy(entries, keyOf) {
   /** @type {Map<string, Entry[]>} */
   const groups = new Map();
   for (const e of entries) {
-    const key = keyOf(e);
-    const group = groups.get(key);
-    if (group) group.push(e);
-    else groups.set(key, [e]);
+    for (const key of new Set([keyOf(e)].flat())) {
+      const group = groups.get(key);
+      if (group) group.push(e);
+      else groups.set(key, [e]);
+    }
   }
   return [...groups.entries()]
     .map(([key, group]) => aggregate(key, group))
@@ -238,7 +249,7 @@ export function summarize(lines, { since } = {}) {
     period: byTime.length === 0 ? null : { first: byTime[0].ts, last: byTime[byTime.length - 1].ts },
     all: aggregate('All events', entries),
     byEvent: groupBy(entries, (e) => e.event),
-    byRepo: groupBy(entries, (e) => present(e.repo) ?? '-'),
+    byRepo: groupBy(entries, repoKeys),
     byInitiative: hasInitiatives ? groupBy(entries, (e) => present(e.initiative) ?? '-') : null,
     escalations: byTime
       .filter((e) => present(e.escalation) !== null)

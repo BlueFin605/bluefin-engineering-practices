@@ -5,7 +5,7 @@ import { createJiraClient, DEFAULT_REQUEST_TIMEOUT_MS } from '../jira/client.js'
 import { getAuthHeader } from '../jira/credential.js';
 import { projectRoot } from '../state.js';
 import { remaining } from './limits.js';
-import { syncPlanFile } from './plan-sync.js';
+import { planRepos, syncPlanFile } from './plan-sync.js';
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
 
 const BACKLOG = 'Backlog';
@@ -52,12 +52,27 @@ function planTargets(plan) {
  * @returns {Promise<import('./handlers.js').HandlerResult>}
  */
 export async function planApproved(ctx) {
-  const { recordDir, planYamlPath } = ctx.data;
-  const rel = typeof planYamlPath === 'string' && planYamlPath
+  const result = await approve(ctx);
+  const rel = planLocation(ctx.data);
+  const repos = rel ? planRepos(ctx, resolve(projectRoot(ctx), rel)) : [];
+  return repos.length > 0 ? { ...result, repos } : result;
+}
+
+/** @param {Record<string, any>} data @returns {string|undefined} The plan.yaml path the event names or implies. */
+function planLocation({ recordDir, planYamlPath }) {
+  return typeof planYamlPath === 'string' && planYamlPath
     ? planYamlPath
     : typeof recordDir === 'string' && recordDir
       ? join(recordDir, 'inception', 'delivery-planning', 'plan.yaml')
       : undefined;
+}
+
+/**
+ * @param {import('./handlers.js').HandlerContext} ctx
+ * @returns {Promise<import('./handlers.js').HandlerResult>}
+ */
+async function approve(ctx) {
+  const rel = planLocation(ctx.data);
   if (!rel) return { decision: 'allow', escalation: 'plan approved but the event has no plan.yaml location' };
   const file = resolve(projectRoot(ctx), rel);
   /** @type {any} */

@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildResponse, mergeResults, runHook } from './run.js';
 
@@ -84,6 +84,24 @@ describe('runHook', () => {
       handlers: { 'task.closing': () => ({ decision: 'allow', escalation: 'e', systemMessage: 'stop and ask the human owner' }) },
     });
     expect(out.output).toEqual({ systemMessage: 'stop and ask the human owner' });
+  });
+
+  it('logs the repos a handler names instead of the cwd repo: one repo as repo, several as repos', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-repos-'));
+    try {
+      const log = join(dir, 'log.jsonl');
+      const result = (repos) => ({ 'task.closing': () => ({ decision: 'allow', repos }) });
+      await runHook('Stop', { cwd: dir }, { log, handlers: result(['widgets']) });
+      await runHook('Stop', { cwd: dir }, { log, handlers: result(['widgets', 'gadgets', 'widgets']) });
+      await runHook('Stop', { cwd: dir }, { log, handlers: result(undefined) });
+      const [one, two, none] = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(one.repo).toBe('widgets');
+      expect(one.repos).toBeUndefined();
+      expect(two).toMatchObject({ repo: 'widgets', repos: ['widgets', 'gadgets'] });
+      expect(none.repo).toBe(basename(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('blocks Stop when the handler blocks', async () => {

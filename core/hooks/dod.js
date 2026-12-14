@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { repoName } from '../log.js';
 import { resolveProjectDir, runChecks } from '../gates/index.js';
 import { matchFiles, selectPieces } from '../loader/index.js';
 import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
@@ -27,6 +28,7 @@ import { sessionFileEntries } from './session-files.js';
  * @property {string} [reason]
  * @property {unknown[]} [checks]
  * @property {string} [escalation]
+ * @property {string[]} [repos] Names of the repos holding the files the gate looked at.
  * @property {string} [systemMessage] Shown to the user when the gate gives up or could not finish.
  */
 
@@ -355,20 +357,34 @@ function branchViolations(/** @type {GitRunner} */ git, /** @type {RepoChanges[]
  * @returns {Promise<DodOutcome>}
  */
 export async function runDod(ctx, opts = {}) {
-  if (opts.repo) return runDodCore(ctx, opts, [], false);
+  /** @type {string[]} */
+  const touched = [];
+  const result = await runDodGate(ctx, opts, touched);
+  const repos = [...new Set(touched)];
+  return repos.length > 0 ? { ...result, repos } : result;
+}
+
+/**
+ * @param {import('./handlers.js').HandlerContext & {git?: GitRunner, checkTimeoutMs?: number}} ctx
+ * @param {{event?: string, stateFile?: string, repo?: {dir: string, files: string[]}}} opts
+ * @param {string[]} touched Filled with the name of every repo that had files to gate.
+ * @returns {Promise<DodOutcome>}
+ */
+async function runDodGate(ctx, opts, touched) {
+  if (opts.repo) return runDodCore(ctx, opts, [], false, touched);
   const entries = sessionFileEntries(ctx);
   const agentId = typeof ctx.data?.agentId === 'string' && ctx.data.agentId ? ctx.data.agentId : undefined;
   if (agentId) {
     // SubagentStop: gate only the files this subagent edited; a block goes back to the subagent.
     const mine = entries.filter((e) => e.agentId === agentId).map((e) => e.file);
-    return mine.length === 0 ? { decision: 'allow' } : runDodCore(ctx, opts, mine, true);
+    return mine.length === 0 ? { decision: 'allow' } : runDodCore(ctx, opts, mine, true, touched);
   }
   // Stop: files a still-running subagent last edited are not this agent's to fix. They are checked
   // for information only; the agent's own files (and files of finished subagents) block as before.
   const running = runningAgents(ctx);
   const own = entries.filter((e) => !(e.agentId && running.has(e.agentId))).map((e) => e.file);
   const away = entries.filter((e) => e.agentId && running.has(e.agentId));
-  const result = await runDodCore(ctx, opts, own, entries.length > 0);
+  const result = await runDodCore(ctx, opts, own, entries.length > 0, touched);
   if (away.length === 0 || result.decision === 'block') return result;
   const advice = await adviseDeferred(ctx, opts, away);
   if (!advice) return result;
@@ -416,9 +432,10 @@ async function adviseDeferred(ctx, opts, away) {
  * @param {{event?: string, stateFile?: string, repo?: {dir: string, files: string[]}}} opts
  * @param {string[]} session Absolute paths the gate is scoped to (empty with `tracked`: nothing of this agent's own).
  * @param {boolean} tracked Whether the session has tracked files at all; with none, the whole changed tree is gated.
+ * @param {string[]} touched Filled with the name of every repo that had files to gate.
  * @returns {Promise<DodOutcome>}
  */
-async function runDodCore(ctx, opts, session, tracked) {
+async function runDodCore(ctx, opts, session, tracked, touched) {
   const git = ctx.git ?? defaultGit;
   const event = opts.event ?? 'task.closing';
   const state = loadState(ctx, opts.stateFile);
@@ -450,6 +467,7 @@ async function runDodCore(ctx, opts, session, tracked) {
     if (!repos) return { decision: 'allow' };
     const top = repos[0].root;
     const { files, present, hash } = summarise(repos);
+    touched.push(...repos.filter((r) => r.files.length > 0).map((r) => repoName(r.root)));
     if (files.length === 0) {
       if (state.blocks > 0 || state.signature || fp) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0, ...(fp && { passFingerprint: fp, passEmpty: true }), ...(state.packages && { packages: state.packages }) }, opts.stateFile);
       return { decision: 'allow' };

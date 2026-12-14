@@ -8,6 +8,7 @@ import { renderContext, selectPieces } from '../loader/index.js';
 import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { defaultExec } from './core-adapter.js';
+import { repoFromSlug, repoOf } from '../log.js';
 import { defaultGit, runDod } from './dod.js';
 import { DEFAULT_CHECK_TIMEOUT_MS, MIN_REVIEW_MS, remaining } from './limits.js';
 import { execWithRetry } from './retry.js';
@@ -70,11 +71,13 @@ export function formatPrFindings(pr, findings, pass, note) {
  * The PR repo's name and visibility from `gh repo view`. Fails open: any problem is `unknown`
  * (which the reviewer treats as public). Single attempt, short timeout.
  * @param {(args: string[], timeout?: number) => string} gh
+ * @param {{name?: string}} seen Receives the bare repo name.
  * @returns {import('../reviewer.js').RepoInfo}
  */
-function repoInfo(gh) {
+function repoInfo(gh, seen) {
   try {
     const j = JSON.parse(gh(['repo', 'view', '--json', 'nameWithOwner,visibility'], REPO_TIMEOUT_MS));
+    if (typeof j?.nameWithOwner === 'string') seen.name = repoFromSlug(j.nameWithOwner) ?? seen.name;
     const visibility = typeof j?.visibility === 'string' ? j.visibility.toUpperCase() : '';
     if (!['PUBLIC', 'PRIVATE', 'INTERNAL'].includes(visibility)) return { name: typeof j?.nameWithOwner === 'string' ? j.nameWithOwner : 'unknown', visibility: 'unknown' };
     return { name: typeof j.nameWithOwner === 'string' ? j.nameWithOwner : 'unknown', visibility: /** @type {'PUBLIC'|'PRIVATE'|'INTERNAL'} */ (visibility) };
@@ -98,12 +101,27 @@ function skipped(label, why) {
 }
 
 /**
- * pr.changed handler. Fails open (allow plus escalation) on `gh`/git problems it cannot work
- * around, and fails closed (block) when the reviewer is unavailable.
+ * pr.changed handler: {@link reviewPr} plus the repo the PR belongs to (its `nameWithOwner` repo name from
+ * `gh`, else the real repo containing `repoDir`).
  * @param {HandlerContext} ctx
  * @returns {Promise<HandlerResult>}
  */
 export async function prChanged(ctx) {
+  /** @type {{name?: string}} */
+  const seen = {};
+  const result = await reviewPr(ctx, seen);
+  const name = seen.name ?? (typeof ctx.data.repoDir === 'string' ? repoOf(ctx.data.repoDir) : null);
+  return name ? { ...result, repos: [name] } : result;
+}
+
+/**
+ * Fails open (allow plus escalation) on `gh`/git problems it cannot work
+ * around, and fails closed (block) when the reviewer is unavailable.
+ * @param {HandlerContext} ctx
+ * @param {{name?: string}} seen Set to the PR's repo name once `gh` has reported it.
+ * @returns {Promise<HandlerResult>}
+ */
+async function reviewPr(ctx, seen) {
   const { repoDir, pr, url } = ctx.data;
   if (typeof ctx.data.unavailable === 'string') {
     return { decision: 'allow', ...skipped('pull request', `cannot look up the pull request: ${ctx.data.unavailable}`) };
@@ -295,7 +313,7 @@ export async function prChanged(ctx) {
   if (textual.length > 0) checklist += `\n\n# Additional checklist items\n\n${renderContext(textual)}`;
   const reviewer = ctx.review ?? claudeReview;
   const result = await reviewer(
-    { kind: 'pull-request', repo: repoInfo(gh), checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
+    { kind: 'pull-request', repo: repoInfo(gh, seen), checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
     { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000) },
   );
   if (!result.ok) {

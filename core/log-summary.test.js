@@ -72,6 +72,22 @@ describe('summarize', () => {
   });
 });
 
+describe('multi-repo events', () => {
+  const line = (extra) => JSON.stringify({ ts: '2026-12-01T00:00:00Z', event: 'task.closing', decision: 'allow', durationMs: 10, ...extra });
+
+  it('counts an event with a repos array once in each of its repos, and once overall', () => {
+    const s = summarize([line({ repo: 'a', repos: ['a', 'b'] }), line({ repo: 'a' }), line({ repo: 'b', repos: ['b', 'b'] })]);
+    expect(s.total).toBe(3);
+    expect(s.byEvent[0].count).toBe(3);
+    expect(Object.fromEntries(s.byRepo.map((a) => [a.key, a.count]))).toEqual({ a: 2, b: 2 });
+  });
+
+  it('falls back to repo when repos is empty or not an array', () => {
+    const s = summarize([line({ repo: 'a', repos: [] }), line({ repo: 'b', repos: 'x' }), line({ repos: [''] })]);
+    expect(Object.fromEntries(s.byRepo.map((a) => [a.key, a.count]))).toEqual({ a: 1, b: 1, '-': 1 });
+  });
+});
+
 describe('since filter', () => {
   it('keeps events with ts at or after the date and counts the earlier ones', () => {
     const r = summarize(lines, { since: '2026-12-01' });

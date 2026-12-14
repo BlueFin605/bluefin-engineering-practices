@@ -1,5 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
-import { basename, dirname, join, parse } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join, parse, resolve } from 'node:path';
 
 /**
  * One event-log line. `ts` is filled in by appendLog when absent.
@@ -7,7 +7,8 @@ import { basename, dirname, join, parse } from 'node:path';
  * @typedef {object} LogEntry
  * @property {string} [ts] ISO timestamp.
  * @property {string} event Neutral event name.
- * @property {string} repo Repo name the hook ran in.
+ * @property {string} repo Repo the event was about (the first of `repos`); the repo the hook ran in when the handler named none.
+ * @property {string[]} [repos] Every repo the event concerned, present only when there is more than one.
  * @property {unknown[]} checks Check results run for this event.
  * @property {'allow'|'block'|'deferred'} decision `deferred`: allowed while a still-running subagent's failing files were reported, not enforced.
  * @property {number} durationMs
@@ -28,19 +29,84 @@ export function appendLog(file, entry) {
 }
 
 /**
- * Name of the repo containing `cwd`: basename of the nearest ancestor holding `.git`
- * (a directory, or a file for worktrees and submodules); falls back to basename of cwd.
+ * Repo name from a remote URL (`git@host:owner/name.git`, `https://host/owner/name`).
+ * @param {string} url
+ * @returns {string|undefined}
+ */
+function nameFromUrl(url) {
+  const last = url.trim().replace(/\/+$/, '').split(/[/:\\]/).pop() ?? '';
+  const name = last.replace(/\.git$/, '');
+  return name || undefined;
+}
+
+/**
+ * The `origin` remote's repo name from a git config file, if it has one.
+ * @param {string} gitDir
+ * @returns {string|undefined}
+ */
+function originName(gitDir) {
+  try {
+    const m = /\[remote "origin"\][^[]*?\burl\s*=\s*(.+)/.exec(readFileSync(join(gitDir, 'config'), 'utf8'));
+    return m ? nameFromUrl(m[1]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Name of the real repo for a checkout root. A plain checkout (`.git` directory) is its own
+ * basename. A linked worktree (`.git` file whose gitdir has a `commondir`) resolves to its main
+ * working tree's basename, or to the origin remote's name when the common dir is not a plain
+ * `<repo>/.git` (a submodule's worktree). A submodule checkout keeps its own basename.
+ * @param {string} root Directory holding `.git`.
+ * @returns {string}
+ */
+function realRepoName(root) {
+  const own = basename(root) || parse(root).root;
+  try {
+    const dotGit = join(root, '.git');
+    if (statSync(dotGit).isDirectory()) return own;
+    const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'));
+    if (!m) return own;
+    const gitDir = resolve(root, m[1].trim());
+    const common = resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim());
+    return basename(common) === '.git' ? basename(dirname(common)) : (originName(common) ?? own);
+  } catch {
+    return own;
+  }
+}
+
+/**
+ * Real repo containing `path` (a directory or a file, which need not exist): the nearest ancestor
+ * holding `.git`, with linked worktrees resolved to their main repo. Null outside any repo.
  * Walks the filesystem rather than spawning git, as the Stop hook fires every turn.
+ * @param {string} path
+ * @returns {string|null}
+ */
+export function repoOf(path) {
+  let dir = resolve(path);
+  for (;;) {
+    if (existsSync(join(dir, '.git'))) return realRepoName(dir);
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * Name of the repo containing `cwd` (see {@link repoOf}); falls back to the basename of cwd.
  * @param {string} cwd
  * @returns {string}
  */
 export function repoName(cwd) {
-  let dir = cwd;
-  for (;;) {
-    if (existsSync(join(dir, '.git'))) return basename(dir);
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return basename(cwd) || parse(cwd).root;
+  return repoOf(cwd) ?? (basename(cwd) || parse(cwd).root);
+}
+
+/**
+ * Repo name from a GitHub `owner/name` string.
+ * @param {string} nameWithOwner
+ * @returns {string|undefined}
+ */
+export function repoFromSlug(nameWithOwner) {
+  return /^[^/\s]+\/([^/\s]+)$/.exec(nameWithOwner)?.[1];
 }

@@ -265,6 +265,14 @@ describe('submodules', () => {
     ]);
   });
 
+  it('reports both repos when one Stop touches the top repo and a submodule', async () => {
+    write('libs/sub/src/a.js', 'x\n');
+    write('top.js', 'y\n');
+    const r = await stop([piece(PASS)]);
+    expect(r.decision).toBe('allow');
+    expect(r.repos).toEqual(['work', 'sub']);
+  });
+
   it('runs checks in the submodule package for its changed files', async () => {
     write('libs/sub/src/a.js', 'x\n');
     const r = await stop([piece(FAIL, { paths: ['libs/sub/**/*.js'] })]);

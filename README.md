@@ -7,7 +7,7 @@ AI-focused engineering practices, plus the hooks and adapters that load and enfo
 - **Definition-of-Done gate.** On `Stop`, changed files select the matching practices, their checks run, and the agent cannot end its turn while one fails. A branch rule blocks commits on `master`/`main` that are not on origin.
 - **Work-breakdown practice.** The agent writes a machine-readable `plan.yaml` (epic, stories, tasks). The format is validated, synced to Jira, and reviewed by an LLM reviewer.
 - **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run and the diff is reviewed against a checklist; the reviewer is told the repository's visibility (public, private, or unknown, treated as public) so public-only rules apply correctly; the verdict is posted as one PR comment.
-- **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report.
+- **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report. Each line's `repo` is the repo the event was about (a worktree resolves to its main repo); an event that concerned several repos also carries a `repos` array and counts once in each under "By repo".
 
 ## Requirements
 

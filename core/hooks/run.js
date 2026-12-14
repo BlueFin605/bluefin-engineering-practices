@@ -205,9 +205,11 @@ export async function runHook(hookType, payload, config = {}) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
     }
+    const named = [...new Set((result.repos ?? []).filter((n) => typeof n === 'string' && n))];
     log({
       event,
-      repo,
+      repo: named[0] ?? repo,
+      ...(named.length > 1 && { repos: named }),
       checks: result.checks ?? [],
       decision: result.decision,
       durationMs: Math.round(performance.now() - started),
