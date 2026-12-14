@@ -114,4 +114,84 @@ describe('commit trailer check at task.closing', () => {
     await stop({ git: (args, cwd) => (calls.push(args[0]), defaultGit(args, cwd)) });
     expect(calls.filter((c) => c === 'log')).toHaveLength(1);
   });
+
+  describe('ignores commits the session did not make', () => {
+    let up;
+    /** A bare "origin" with master, cloned into work (remote-tracking refs exist). */
+    const withOrigin = () => {
+      up = `${base}/up`;
+      const other = `${base}/other`;
+      git(['init', '-q', '--bare', '-b', 'master', up], base);
+      git(['switch', '-q', '-c', 'master']);
+      git(['remote', 'add', 'origin', up]);
+      git(['push', '-q', 'origin', 'master']);
+      git(['clone', '-q', up, other], base);
+      git(['config', 'user.email', 'o@example.com'], other);
+      git(['config', 'user.name', 'O'], other);
+      return other;
+    };
+    const otherCommit = (other, msg) => {
+      write(`o${(n += 1)}.txt`, 'x', other);
+      git(['add', '.'], other);
+      git(['commit', '-q', '-m', msg], other);
+      git(['push', '-q', 'origin', 'master'], other);
+    };
+
+    it('a pull that brings others\' commits', async () => {
+      const other = withOrigin();
+      begin();
+      otherCommit(other, 'theirs, no trailer');
+      git(['pull', '-q', '--no-rebase', '--ff-only', 'origin', 'master']);
+      expect((await stop()).decision).toBe('allow');
+    });
+
+    it('a rebase onto upstream checks only the session\'s own rebased commits', async () => {
+      const other = withOrigin();
+      begin();
+      commit('mine ok\n\nKanban: BEP-1');
+      otherCommit(other, 'theirs, no trailer');
+      git(['fetch', '-q', 'origin']);
+      git(['rebase', '-q', 'origin/master']);
+      expect((await stop()).decision).toBe('allow');
+      commit('mine, no trailer');
+      const r = await stop();
+      expect(r.decision).toBe('block');
+      expect(r.reason).toContain('mine, no trailer');
+      expect(r.reason).not.toContain('theirs');
+      expect(r.reason).not.toContain('mine ok');
+    });
+
+    it('a merge of origin/master', async () => {
+      const other = withOrigin();
+      begin();
+      commit('mine\n\nKanban: BEP-1');
+      otherCommit(other, 'theirs, no trailer');
+      git(['fetch', '-q', 'origin']);
+      git(['merge', '-q', '--no-ff', '-m', 'Merge origin', 'origin/master']);
+      expect((await stop()).decision).toBe('allow');
+    });
+
+    it('a switch to a branch with older un-trailered commits', async () => {
+      git(['switch', '-q', '-c', 'old']);
+      write('old.txt', 'x');
+      git(['add', '.']);
+      const past = '2020-01-01T00:00:00 +0000';
+      execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'old, no trailer'], {
+        cwd: work, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_DATE: past, GIT_COMMITTER_DATE: past },
+      });
+      git(['switch', '-q', 'feature/x']);
+      begin();
+      git(['switch', '-q', 'old']);
+      expect((await stop()).decision).toBe('allow');
+    });
+
+    it('still flags the session\'s own un-trailered commit after switching branch', async () => {
+      git(['switch', '-q', '-c', 'other-branch']);
+      begin();
+      commit('mine, no trailer');
+      const r = await stop();
+      expect(r.decision).toBe('block');
+      expect(r.reason).toContain('mine, no trailer');
+    });
+  });
 });

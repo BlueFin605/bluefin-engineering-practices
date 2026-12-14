@@ -5,7 +5,7 @@ import { readJson, stateDirOf, withFileLock, writeJsonAtomic } from '../state.js
  * Per-session record of the files a Claude Code session edited, kept in `<state dir>/session-files.json`
  * so the Definition-of-Done gate can limit itself to this session's own work.
  *
- * State shape: `{sessions: {[sessionId]: {updated: ms, baseline?: string[], heads?: {[repoRoot]: sha}, files: {[absPath]: {source, agentId?, agentType?}}}}}`.
+ * State shape: `{sessions: {[sessionId]: {updated: ms, baseline?: string[], heads?: {[repoRoot]: sha}, started?: ms, files: {[absPath]: {source, agentId?, agentType?}}}}}`.
  * `source` is `edit` (a Write/Edit/MultiEdit tool call) or `bash` (dirty at Stop but not in the
  * session's first-event snapshot, e.g. a formatter or `git mv`). Paths are absolute with forward slashes.
  *
@@ -15,7 +15,7 @@ import { readJson, stateDirOf, withFileLock, writeJsonAtomic } from '../state.js
  *
  * @typedef {{source: 'edit'|'bash', agentId?: string, agentType?: string}} FileEntry
  * `heads` is each scanned repo's HEAD commit at the baseline, so the gate can list the commits the session made.
- * @typedef {{updated: number, baseline?: string[], heads?: Record<string, string>, files: Record<string, FileEntry>}} SessionRecord
+ * @typedef {{updated: number, baseline?: string[], heads?: Record<string, string>, started?: number, files: Record<string, FileEntry>}} SessionRecord
  * @typedef {{stateDir?: string, projectDir?: string, cwd: string, payload?: Record<string, any>}} SessionCtx
  */
 
@@ -159,8 +159,18 @@ export function recordSnapshot(ctx, dirty, now = Date.now(), sessionId, heads) {
   update(ctx, id, now, (rec) => {
     if (rec.baseline) return;
     rec.baseline = dirty;
-    if (heads) rec.heads = heads;
+    if (heads) {
+      rec.heads = heads;
+      rec.started = now;
+    }
   });
+}
+
+/** When the session's baseline was taken, in ms (undefined when none was recorded). @param {SessionCtx} ctx @param {string} [sessionId] @returns {number|undefined} */
+export function sessionStart(ctx, sessionId) {
+  const id = sessionIdOf(ctx, sessionId);
+  const t = typeof id === 'string' && id ? load(stateFile(ctx), Date.now()).sessions[id]?.started : undefined;
+  return typeof t === 'number' ? t : undefined;
 }
 
 /** Whether the session already has a baseline. @param {SessionCtx} ctx @param {string} [sessionId] */

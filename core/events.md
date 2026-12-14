@@ -40,7 +40,7 @@ Every loop-guard give-up and every deadline skip sets a top-level `systemMessage
 
 Data shapes from the AI-DLC adapter (`adapters/aidlc`): `plan.drafted {recordDir, planPath, planYamlPath, hash, changedFiles}`, `plan.approved {recordDir, approvedAt, planYamlPath}`.
 
-The Definition-of-Done gate also checks the commits the session made (since the HEAD recorded with the session baseline, per scanned repo, one `git log --no-merges` each): each non-merge commit needs a `<trailerKey>: <PROJECT>-<n>` trailer, `trailerKey` from BEP_CONFIG (default `Kanban`). Missing ones block Stop, listing short SHA and subject; no new commits means no check, and a git failure fails open.
+The Definition-of-Done gate also checks the commits the session made (per scanned repo, one `git log --no-merges HEAD --not --remotes <baseline HEAD>` each: commits not reachable from the baseline or any remote-tracking ref, and authored since the session started, so pulled, merged-in, rebased-onto or switched-to commits are ignored): each non-merge commit needs a `<trailerKey>: <PROJECT>-<n>` trailer, `trailerKey` from BEP_CONFIG (default `Kanban`). Missing ones block Stop, listing short SHA and subject; no new commits means no check, and a git failure fails open.
 
 Tickets for human-owned tasks name the owner via BEP_CONFIG `humanOwner` (default "human owner") and carry the Jira label from BEP_CONFIG `humanLabel` (default `human`).
 

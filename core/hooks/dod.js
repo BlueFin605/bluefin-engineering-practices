@@ -9,7 +9,7 @@ import { protectedBranches, trailerKey } from './config.js';
 import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { runningAgents } from './agents.js';
-import { hasBaseline, sessionFileEntries, sessionHeads } from './session-files.js';
+import { hasBaseline, sessionFileEntries, sessionHeads, sessionStart } from './session-files.js';
 
 /**
  * Definition-of-Done gate for `task.closing`: detect changes across the top repo and its
@@ -359,28 +359,34 @@ const TICKET_VALUE = /^[A-Z][A-Z0-9]+-\d+$/;
 
 /**
  * Commits the session made that lack a ticket trailer. For each scanned repo whose HEAD moved since the
- * session baseline, one `git log --no-merges <baseline>..HEAD` reads each commit's trailers; a commit
- * needs `<key>: <PROJECT>-<n>`. Merge commits are exempt. A repo with no baseline, no new commits, or a
- * failing git call is skipped (fail open).
+ * session baseline, one `git log --no-merges HEAD --not --remotes <baseline>` reads each commit's trailers
+ * and author time. That range is "reachable from HEAD, but not from the baseline or any remote-tracking ref",
+ * so it works when the baseline is no longer an ancestor (rebase, branch switch), and commits that arrived
+ * with a `pull` or `merge origin/x` (already on a remote) are excluded. Commits authored before the session
+ * started are dropped too (author time, which rebase keeps, unlike committer time): that covers a checkout
+ * of a branch whose local-only commits are older. A commit needs `<key>: <PROJECT>-<n>`; merges are exempt.
+ * A repo with no baseline, no new commits, or a failing git call is skipped (fail open).
  * @param {GitRunner} git @param {RepoScan[]} scans @param {Record<string, string>} heads Baseline HEAD per repo root.
- * @param {string} key Trailer key.
+ * @param {string} key Trailer key. @param {number} [started] Session start, ms (no time filter when absent).
  * @returns {string[]} One line per offending commit.
  */
-function trailerViolations(git, scans, heads, key) {
+function trailerViolations(git, scans, heads, key, started) {
   /** @type {string[]} */
   const out = [];
+  const since = typeof started === 'number' ? Math.floor(started / 1000) : undefined;
   for (const s of scans) {
     const from = heads[slash(s.root)];
     if (!from || !s.head || from === s.head) continue;
     let log;
     try {
-      log = git(['log', '--no-merges', `--format=%h%x1f%s%x1f%(trailers:key=${key},valueonly,unfold)%x1e`, `${from}..HEAD`], s.root);
+      log = git(['log', '--no-merges', `--format=%h%x1f%at%x1f%s%x1f%(trailers:key=${key},valueonly,unfold)%x1e`, 'HEAD', '--not', '--remotes', from], s.root);
     } catch {
       continue;
     }
     for (const rec of log.split('\x1e')) {
-      const [sha, subject = '', values = ''] = rec.replace(/^\s+/, '').split('\x1f');
+      const [sha, at = '', subject = '', values = ''] = rec.replace(/^\s+/, '').split('\x1f');
       if (!sha) continue;
+      if (since !== undefined && Number(at) < since) continue;
       if (values.split(/\r?\n/).some((v) => TICKET_VALUE.test(v.trim()))) continue;
       out.push(`${s.prefix ? `${s.prefix}: ` : ''}${sha.trim()} ${subject.trim()}`);
     }
@@ -525,7 +531,7 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
     const { files, present, hash } = summarise(repos);
     touched.push(...repos.filter((r) => r.files.length > 0).map((r) => repoName(r.root)));
     // Commits the session made need a ticket trailer. Checked before the empty-tree exit: a commit leaves a clean tree.
-    const unticketed = opts.repo || !scans || ctx.data?.agentId ? [] : trailerViolations(git, scans, sessionHeads(ctx), trailerKey(ctx));
+    const unticketed = opts.repo || !scans || ctx.data?.agentId ? [] : trailerViolations(git, scans, sessionHeads(ctx), trailerKey(ctx), sessionStart(ctx));
     if (files.length === 0 && unticketed.length === 0) {
       if (state.blocks > 0 || state.signature || fp) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0, ...(fp && { passFingerprint: fp, passEmpty: true }), ...(state.packages && { packages: state.packages }) }, opts.stateFile);
       return { decision: 'allow' };
