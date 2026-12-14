@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { appendLog, branchOf, repoFromSlug, repoName, repoOf } from './log.js';
+import { appendLog, branchOf, FINDING_MESSAGE_MAX, FINDINGS_MAX, logFindings, repoFromSlug, repoName, repoOf, truncate } from './log.js';
 
 let root;
 beforeEach(() => {
@@ -103,5 +103,19 @@ describe('branchOf', () => {
     writeFileSync(join(root, 'main-repo', '.git', 'worktrees', 'wt1', 'HEAD'), '0123456789abcdef\n');
     expect(branchOf(dir)).toBeUndefined();
     expect(branchOf(join(root, 'nowhere'))).toBeUndefined();
+  });
+});
+
+describe('reason and finding caps', () => {
+  it('truncate cuts to the limit with an ellipsis and leaves short text alone', () => {
+    expect(truncate('abc', 5)).toBe('abc');
+    expect(truncate('abcdef', 5)).toBe('abcd\u2026');
+  });
+
+  it('logFindings keeps at most 5 findings and cuts long messages', () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ item: `i${i}`, message: 'x'.repeat(500) }));
+    const out = logFindings(many);
+    expect(out).toHaveLength(FINDINGS_MAX);
+    expect(out[0].message).toHaveLength(FINDING_MESSAGE_MAX);
   });
 });

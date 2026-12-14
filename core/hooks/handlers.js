@@ -6,6 +6,7 @@ import { createJiraClient } from '../jira/client.js';
 import { getAuthHeader } from '../jira/credential.js';
 import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { renderContext, selectPieces } from '../loader/index.js';
+import { logFindings } from '../log.js';
 import { MIN_REVIEW_MS, remaining } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { runDod } from './dod.js';
@@ -209,7 +210,7 @@ async function reviewPlanFile(ctx, file) {
   const pass = mustFix.length === 0;
   reviews[file] = { ...synced, hash, pass, findings: result.findings };
   saveReviews(ctx, reviews);
-  checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length });
+  checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length, mustFixFindings: logFindings(mustFix) });
 
   const text = formatFindings(result.findings, pass);
   const epicKey = plan?.epic?.key;

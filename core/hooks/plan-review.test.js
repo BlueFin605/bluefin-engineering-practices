@@ -92,6 +92,7 @@ describe('plan review in task.closing', () => {
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('AC is vague');
     expect(r.reason).toContain('add a docs task');
+    expect(r.checks).toContainEqual(expect.objectContaining({ name: 'plan-review', mustFix: 1, mustFixFindings: [{ item: 'acceptance', message: 'AC is vague' }] }));
     expect(JSON.stringify(comments(jira)[0].body)).toContain('Plan review: FAIL');
     expect(pending()[abs(PLAN)]).toBe(1);
   });

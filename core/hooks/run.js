@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadPieces } from '../loader/index.js';
-import { appendLog, repoName } from '../log.js';
+import { appendLog, REASON_MAX, repoName, truncate } from '../log.js';
 import { initiativeOfRepo } from './initiative.js';
 import { mapEvents as coreMapEvents } from './core-adapter.js';
 import { contextHandler, defaultHandlers } from './handlers.js';
@@ -210,6 +210,7 @@ export async function runHook(hookType, payload, config = {}) {
     // Plan events carry their plan's own initiative; others take each repo's branch-mapped or active one.
     const given = [...new Set((result.initiatives ?? []).filter((n) => typeof n === 'string' && n))];
     const initiatives = given.length > 0 ? given : [...new Set((named.length > 0 ? named : [repo]).map((n) => initiativeOfRepo(config.repos, n, { cwd, projectDir: config.projectDir })).filter((n) => n !== undefined))];
+    const why = result.decision === 'block' ? (result.reason ?? result.escalation) : result.escalation;
     log({
       event,
       repo: named[0] ?? repo,
@@ -222,6 +223,7 @@ export async function runHook(hookType, payload, config = {}) {
       ...(result.tokens !== undefined && { tokens: result.tokens }),
       ...(result.costUsd !== undefined && { costUsd: result.costUsd }),
       ...(result.escalation !== undefined && { escalation: result.escalation }),
+      ...(typeof why === 'string' && why !== '' && { reason: truncate(why, REASON_MAX) }),
     });
     results.push(result);
   }

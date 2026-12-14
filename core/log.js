@@ -17,7 +17,34 @@ import { basename, dirname, join, parse, resolve } from 'node:path';
  * @property {number} [tokens]
  * @property {number} [costUsd] Reported cost of any model call made for this event.
  * @property {string} [escalation] Why a human or a stronger reviewer was needed.
+ * @property {string} [reason] Why the event blocked, else the escalation text: the first {@link REASON_MAX} characters.
  */
+
+/** Characters of a block or escalation reason kept in a log line. */
+export const REASON_MAX = 300;
+/** Must-fix findings kept per reviewer check in a log line; the rest are only counted (`mustFix`). */
+export const FINDINGS_MAX = 5;
+/** Characters kept of each logged must-fix finding message. */
+export const FINDING_MESSAGE_MAX = 200;
+
+/**
+ * @param {string} text
+ * @param {number} max
+ * @returns {string} The text cut to `max` characters, ending in an ellipsis when it was cut.
+ */
+export function truncate(text, max) {
+  return text.length > max ? `${text.slice(0, max - 1)}\u2026` : text;
+}
+
+/**
+ * Compact form of a reviewer's must-fix findings for the log: at most {@link FINDINGS_MAX}, each message cut
+ * to {@link FINDING_MESSAGE_MAX} characters, so a must-fix finding can be checked afterwards without bloating the line.
+ * @param {Array<{item: string, message: string}>} mustFix
+ * @returns {Array<{item: string, message: string}>}
+ */
+export function logFindings(mustFix) {
+  return mustFix.slice(0, FINDINGS_MAX).map((f) => ({ item: truncate(String(f.item), 80), message: truncate(String(f.message), FINDING_MESSAGE_MAX) }));
+}
 
 /**
  * Append one JSONL line. No-op when `file` is falsy. Creates the parent directory.

@@ -104,6 +104,23 @@ describe('runHook', () => {
     }
   });
 
+  it('logs a short reason on a block and on an escalation, cut to 300 characters', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-reason-'));
+    try {
+      const log = join(dir, 'log.jsonl');
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'block', reason: 'r'.repeat(1000) }) } });
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'allow', escalation: 'gave up' }) } });
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'allow' }) } });
+      const [blocked, escalated, plain] = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(blocked.reason).toHaveLength(300);
+      expect(blocked.reason.startsWith('rrr')).toBe(true);
+      expect(escalated.reason).toBe('gave up');
+      expect(plain.reason).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('blocks Stop when the handler blocks', async () => {
     const out = await runHook('Stop', { cwd: process.cwd() }, { handlers: { 'task.closing': () => ({ decision: 'block', reason: 'not done' }) } });
     expect(out.output).toEqual({ decision: 'block', reason: 'not done' });

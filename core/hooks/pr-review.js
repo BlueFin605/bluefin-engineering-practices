@@ -8,7 +8,7 @@ import { renderContext, selectPieces } from '../loader/index.js';
 import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { defaultExec } from './core-adapter.js';
-import { repoFromSlug, repoOf } from '../log.js';
+import { logFindings, repoFromSlug, repoOf } from '../log.js';
 import { defaultGit, runDod } from './dod.js';
 import { DEFAULT_CHECK_TIMEOUT_MS, MIN_REVIEW_MS, remaining } from './limits.js';
 import { execWithRetry } from './retry.js';
@@ -324,7 +324,7 @@ async function reviewPr(ctx, seen) {
 
   const mustFix = result.findings.filter((f) => f.severity === 'must-fix');
   const pass = mustFix.length === 0;
-  checks.push({ name: 'pr-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length });
+  checks.push({ name: 'pr-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length, mustFixFindings: logFindings(mustFix) });
   const text = formatPrFindings(pr, result.findings, pass, note);
   /** @type {{tokens?: number, costUsd?: number}} */
   const spend = {};

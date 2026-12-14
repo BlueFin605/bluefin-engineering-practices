@@ -4,6 +4,8 @@ import { parseArgs } from 'node:util';
 
 /** Escalations listed in the Markdown report; the rest are counted only. */
 const ESCALATION_CAP = 20;
+/** Untagged blocks listed in the Markdown report; the rest are counted only (the JSON lists them all). */
+const UNTAGGED_CAP = 50;
 
 const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>] [--initiative <label>] [--repo <name>] [--json]';
 
@@ -23,6 +25,18 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {string} [initiative]
  * @property {string[]} [initiatives] Every initiative the event concerned; when present it replaces `initiative`.
  * @property {string} [escalation]
+ * @property {string} [reason] Why the event blocked (or the escalation text), first 300 characters.
+ */
+
+/**
+ * A false-positive tag line as written by core/log-tag.js. `ts` is the timestamp of the block it classifies, not
+ * of the tag; later tag lines for the same `ts` win. A tag applies to every block whose `ts` is that instant.
+ *
+ * @typedef {object} Tag
+ * @property {'tag'} type
+ * @property {string} ts
+ * @property {'fp'|'tp'} verdict False positive or true positive.
+ * @property {string} [note]
  */
 
 /**
@@ -33,6 +47,9 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {string} key Event name, repo or initiative (`-` when absent).
  * @property {number} count
  * @property {number} blocks
+ * @property {number} falsePositives Blocks tagged `fp`.
+ * @property {number} truePositives Blocks tagged `tp`.
+ * @property {number} untaggedBlocks Blocks with no tag.
  * @property {number} deferred Lines whose decision was `deferred`.
  * @property {number} blockRate Fraction from 0 to 1.
  * @property {number} escalations
@@ -53,6 +70,14 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  */
 
 /**
+ * @typedef {object} UntaggedBlock
+ * @property {string} ts Copy this into `core/log-tag.js --ts`.
+ * @property {string} event
+ * @property {string} repo
+ * @property {string} reason Logged reason (empty for lines written before reasons were logged).
+ */
+
+/**
  * @typedef {object} Summary
  * @property {number} total Valid events counted after the `since` filter.
  * @property {number} skipped Non-blank lines that are not a usable event: malformed JSON,
@@ -67,6 +92,9 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {Aggregate[]} byRepo Sorted by count, then name.
  * @property {Aggregate[]|null} byInitiative Null when no kept line has an initiative.
  * @property {Escalation[]} escalations Oldest first.
+ * @property {UntaggedBlock[]} untagged Kept blocks with no tag, oldest first (every one, whatever the report caps).
+ * @property {number} tags Valid tag lines in the whole log (not narrowed by `since`, `initiative` or `repo`).
+ * @property {number} unmatchedTags Valid tag lines whose `ts` matches no kept block.
  */
 
 /**
@@ -110,8 +138,20 @@ function errorMessage(err) {
 }
 
 /**
+ * @param {unknown} value
+ * @returns {Tag|null} The value as a tag, or null when it is not a well-formed tag (wrong verdict, unparseable `ts`).
+ */
+function asTag(value) {
+  const v = /** @type {Record<string, unknown>} */ (value);
+  if (v.verdict !== 'fp' && v.verdict !== 'tp') return null;
+  if (typeof v.ts !== 'string' || Number.isNaN(Date.parse(v.ts))) return null;
+  return /** @type {Tag} */ (value);
+}
+
+/**
  * @param {string} line
- * @returns {Entry|null} The parsed event, or null when the line is not usable.
+ * @returns {{entry: Entry}|{tag: Tag|null}|null} The parsed event, a tag line (null tag when malformed), or null when
+ *   the line is not usable.
  */
 function parseLine(line) {
   let value;
@@ -121,9 +161,10 @@ function parseLine(line) {
     return null;
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (value.type === 'tag') return { tag: asTag(value) };
   if (typeof value.event !== 'string' || typeof value.ts !== 'string') return null;
   if (Number.isNaN(Date.parse(value.ts))) return null;
-  return /** @type {Entry} */ (value);
+  return { entry: /** @type {Entry} */ (value) };
 }
 
 /**
@@ -171,11 +212,16 @@ function median(sorted) {
 /**
  * @param {string} key
  * @param {Entry[]} entries
+ * @param {Map<number, 'fp'|'tp'>} verdicts Tag verdict by block time (ms since epoch).
  * @returns {Aggregate}
  */
-function aggregate(key, entries) {
+function aggregate(key, entries, verdicts) {
   const count = entries.length;
-  const blocks = entries.filter((e) => e.decision === 'block').length;
+  const blockEntries = entries.filter((e) => e.decision === 'block');
+  const blocks = blockEntries.length;
+  const verdictOf = (/** @type {Entry} */ e) => verdicts.get(Date.parse(e.ts));
+  const falsePositives = blockEntries.filter((e) => verdictOf(e) === 'fp').length;
+  const truePositives = blockEntries.filter((e) => verdictOf(e) === 'tp').length;
   const deferred = entries.filter((e) => e.decision === 'deferred').length;
   const escalations = entries.filter((e) => present(e.escalation) !== null).length;
   const durations = entries.map((e) => finite(e.durationMs)).filter((v) => v !== null);
@@ -187,6 +233,9 @@ function aggregate(key, entries) {
     key,
     count,
     blocks,
+    falsePositives,
+    truePositives,
+    untaggedBlocks: blocks - falsePositives - truePositives,
     deferred,
     blockRate: count === 0 ? 0 : blocks / count,
     escalations,
@@ -203,9 +252,10 @@ function aggregate(key, entries) {
 /**
  * @param {Entry[]} entries
  * @param {(e: Entry) => string|string[]} keyOf One key per entry, or several: the entry then counts in each group once.
+ * @param {Map<number, 'fp'|'tp'>} verdicts
  * @returns {Aggregate[]}
  */
-function groupBy(entries, keyOf) {
+function groupBy(entries, keyOf, verdicts) {
   /** @type {Map<string, Entry[]>} */
   const groups = new Map();
   for (const e of entries) {
@@ -216,7 +266,7 @@ function groupBy(entries, keyOf) {
     }
   }
   return [...groups.entries()]
-    .map(([key, group]) => aggregate(key, group))
+    .map(([key, group]) => aggregate(key, group, verdicts))
     .sort((a, b) => {
       if (a.count !== b.count) return b.count - a.count;
       if (a.key === b.key) return 0;
@@ -226,7 +276,9 @@ function groupBy(entries, keyOf) {
 
 /**
  * Summarise event-log lines (JSONL, as written by core/log.js). Blank lines are ignored.
- * Lines that are not a usable event are counted in `skipped` rather than thrown.
+ * Lines that are not a usable event are counted in `skipped` rather than thrown. Tag lines (see core/log-tag.js) are
+ * not events: they are read from the whole log, whatever the filters, and joined to blocks by `ts`; a malformed tag
+ * is skipped.
  *
  * @param {Iterable<string>} lines Raw JSONL lines.
  * @param {{since?: string, initiative?: string, repo?: string}} [options] `since`: keep only events whose `ts` is at
@@ -244,11 +296,26 @@ export function summarize(lines, { since, initiative, repo } = {}) {
   let filtered = 0;
   /** @type {Entry[]} */
   const entries = [];
+  /** @type {Map<number, 'fp'|'tp'>} */
+  const verdicts = new Map();
+  let tags = 0;
   for (const line of lines) {
     if (line.trim() === '') continue;
-    const entry = parseLine(line);
-    if (entry === null) skipped += 1;
-    else if (sinceMs !== null && Date.parse(entry.ts) < sinceMs) filtered += 1;
+    const parsed = parseLine(line);
+    if (parsed === null) {
+      skipped += 1;
+      continue;
+    }
+    if ('tag' in parsed) {
+      if (parsed.tag === null) skipped += 1;
+      else {
+        tags += 1;
+        verdicts.set(Date.parse(parsed.tag.ts), parsed.tag.verdict); // a later tag for the same ts wins
+      }
+      continue;
+    }
+    const entry = parsed.entry;
+    if (sinceMs !== null && Date.parse(entry.ts) < sinceMs) filtered += 1;
     else if (initiative !== undefined && !initiativeKeys(entry).includes(initiative)) continue;
     else if (repo !== undefined && !repoKeys(entry).includes(repo)) continue;
     else entries.push(entry);
@@ -265,13 +332,18 @@ export function summarize(lines, { since, initiative, repo } = {}) {
     initiative: initiative ?? null,
     repo: repo ?? null,
     period: byTime.length === 0 ? null : { first: byTime[0].ts, last: byTime[byTime.length - 1].ts },
-    all: aggregate('All events', entries),
-    byEvent: groupBy(entries, (e) => e.event),
-    byRepo: groupBy(entries, repoKeys),
-    byInitiative: hasInitiatives ? groupBy(entries, initiativeKeys) : null,
+    all: aggregate('All events', entries, verdicts),
+    byEvent: groupBy(entries, (e) => e.event, verdicts),
+    byRepo: groupBy(entries, repoKeys, verdicts),
+    byInitiative: hasInitiatives ? groupBy(entries, initiativeKeys, verdicts) : null,
     escalations: byTime
       .filter((e) => present(e.escalation) !== null)
       .map((e) => ({ ts: e.ts, event: e.event, text: String(e.escalation) })),
+    untagged: byTime
+      .filter((e) => e.decision === 'block' && !verdicts.has(Date.parse(e.ts)))
+      .map((e) => ({ ts: e.ts, event: e.event, repo: repoKeys(e)[0], reason: present(e.reason) ?? '' })),
+    tags,
+    unmatchedTags: [...verdicts.keys()].filter((ms) => !entries.some((e) => e.decision === 'block' && Date.parse(e.ts) === ms)).length,
   };
 }
 
@@ -284,7 +356,7 @@ function metricCells(a) {
   const ms = (/** @type {number|null} */ v) => (v === null ? '-' : String(Math.round(v)));
   const tokens = a.tokens === null ? '-' : String(Math.round(a.tokens));
   const cost = a.costUsd === null ? '-' : `$${a.costUsd.toFixed(4)}`;
-  return `${a.count} | ${a.blocks} | ${Math.round(a.blockRate * 100)}% | ${a.escalations} | ${mean} | ${ms(a.medianMs)} | ${ms(a.p90Ms)} | ${ms(a.maxMs)} | ${a.over30s} | ${tokens} | ${cost}`;
+  return `${a.count} | ${a.blocks} | ${Math.round(a.blockRate * 100)}% | ${a.falsePositives} | ${a.untaggedBlocks} | ${a.escalations} | ${mean} | ${ms(a.medianMs)} | ${ms(a.p90Ms)} | ${ms(a.maxMs)} | ${a.over30s} | ${tokens} | ${cost}`;
 }
 
 /**
@@ -298,8 +370,8 @@ function section(title, label, rows, total) {
   const lines = [
     `## ${title}`,
     '',
-    `| ${label} | Count | Blocks | Block rate | Escalations | Mean ms | Median ms | P90 ms | Max ms | Over 30s | Tokens | Cost |`,
-    '|---|---|---|---|---|---|---|---|---|---|---|---|',
+    `| ${label} | Count | Blocks | Block rate | False positives | Untagged blocks | Escalations | Mean ms | Median ms | P90 ms | Max ms | Over 30s | Tokens | Cost |`,
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|',
     ...rows.map((a) => `| ${cell(a.key)} | ${metricCells(a)} |`),
   ];
   if (total) lines.push(`| **Total** | ${metricCells(total)} |`);
@@ -329,6 +401,17 @@ export function toMarkdown(summary) {
     out.push(...section('By repo', 'Repo', summary.byRepo));
     if (summary.byInitiative) out.push(...section('By initiative', 'Initiative', summary.byInitiative));
   }
+
+  out.push('## Untagged blocks', '');
+  if (summary.untagged.length === 0) out.push('None.');
+  else out.push('Classify each with `node core/log-tag.js --log <file> --ts <ts> --verdict fp|tp --note "<why>"`.', '');
+  for (const b of summary.untagged.slice(0, UNTAGGED_CAP)) {
+    out.push(`- ${flat(b.ts)} \`${flat(b.event)}\` (${flat(b.repo)}): ${b.reason === '' ? '(no reason logged)' : flat(b.reason)}`);
+  }
+  const moreUntagged = summary.untagged.length - UNTAGGED_CAP;
+  if (moreUntagged > 0) out.push(`- ...and ${moreUntagged} more (see --json)`);
+  if (summary.unmatchedTags > 0) out.push('', `${summary.unmatchedTags} tag(s) match no block in range.`);
+  out.push('');
 
   out.push('## Escalations', '');
   if (summary.escalations.length === 0) out.push('None.');

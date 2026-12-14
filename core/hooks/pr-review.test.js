@@ -114,6 +114,7 @@ describe('pr.changed handler', () => {
     const r = await prChanged(mockGh(), reviewer(FAIL), { pieces: [piece('repo-protection', { check: `node -e "process.exit(0)"` })] });
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('key in a.js');
+    expect(r.checks).toContainEqual(expect.objectContaining({ name: 'pr-review', mustFixFindings: [{ item: 'secrets', message: 'key in a.js' }] }));
     expect(r.reason).not.toContain('Check failed');
   });
 
