@@ -359,14 +359,17 @@ const TICKET_VALUE = /^[A-Z][A-Z0-9]+-\d+$/;
 
 /**
  * Commits the session made that lack a ticket trailer. For each scanned repo whose HEAD moved since the
- * session baseline, one `git log --no-merges` reads each commit's trailers, author time and author email.
+ * session baseline, one `git log --no-merges` reads each commit's trailers, committer time, author email and committer email.
  * The range is "reachable from HEAD but not from the baseline HEAD or the remote-tracking tips snapshotted
  * at the baseline" (fed via --stdin), so it works when the baseline is no longer an ancestor (rebase, branch
  * switch) and a commit the session pushed before Stop is still seen: it was not on a remote at the start.
  * Commits that arrived during the session from a remote (`pull`, `merge origin/x`) are not in that snapshot,
- * so they are dropped by author instead: only commits authored by `git config user.email` count. Commits
- * authored before the session started are dropped too (author time, which rebase keeps, unlike committer
- * time): that covers a checkout of a branch whose local-only commits are older. Without a remote snapshot
+ * so they are dropped by person instead: only commits both authored and committed by `git config user.email`
+ * count (a GitHub web squash commit has a noreply committer). Commits committed before the session started
+ * are dropped too (committer time, so a backdated `--date` cannot hide a commit): that covers a checkout of a
+ * branch whose local-only commits are older. A rebase refreshes committer time, so the range is the symmetric
+ * `baseline...HEAD` with `--cherry-pick --right-only`, which drops a rebased copy of a commit that existed
+ * at the baseline (same patch). Without a remote snapshot
  * (older baseline) or a configured user.email, the range falls back to `HEAD --not --remotes <baseline>`.
  * A commit needs `<key>: <PROJECT>-<n>`; merges are exempt.
  * A repo with no baseline, no new commits, or a failing git call is skipped (fail open).
@@ -379,7 +382,7 @@ function trailerViolations(git, scans, heads, key, started, remotes = {}) {
   /** @type {string[]} */
   const out = [];
   const since = typeof started === 'number' ? Math.floor(started / 1000) : undefined;
-  const format = `--format=%h%x1f%at%x1f%ae%x1f%s%x1f%(trailers:key=${key},valueonly,unfold)%x1e`;
+  const format = `--format=%h%x1f%ct%x1f%ae%x1f%ce%x1f%s%x1f%(trailers:key=${key},valueonly,unfold)%x1e`;
   for (const s of scans) {
     const from = heads[slash(s.root)];
     if (!from || !s.head || from === s.head) continue;
@@ -395,16 +398,16 @@ function trailerViolations(git, scans, heads, key, started, remotes = {}) {
         }
       }
       log = me
-        ? git(['log', '--no-merges', format, 'HEAD', '--stdin'], s.root, [...new Set([from, ...tips])].map((t) => `^${t}`).join('\n') + '\n')
-        : git(['log', '--no-merges', format, 'HEAD', '--not', '--remotes', from], s.root);
+        ? git(['log', '--no-merges', '--cherry-pick', '--right-only', format, `${from}...HEAD`, '--stdin'], s.root, [...new Set(tips)].map((t) => `^${t}`).join('\n') + '\n')
+        : git(['log', '--no-merges', '--cherry-pick', '--right-only', format, `${from}...HEAD`, '--not', '--remotes'], s.root);
     } catch {
       continue;
     }
     for (const rec of log.split('\x1e')) {
-      const [sha, at = '', email = '', subject = '', values = ''] = rec.replace(/^\s+/, '').split('\x1f');
+      const [sha, at = '', email = '', cemail = '', subject = '', values = ''] = rec.replace(/^\s+/, '').split('\x1f');
       if (!sha) continue;
       if (since !== undefined && Number(at) < since) continue;
-      if (me && email.trim().toLowerCase() !== me) continue;
+      if (me && (email.trim().toLowerCase() !== me || cemail.trim().toLowerCase() !== me)) continue;
       if (values.split(/\r?\n/).some((v) => TICKET_VALUE.test(v.trim()))) continue;
       out.push(`${s.prefix ? `${s.prefix}: ` : ''}${sha.trim()} ${subject.trim()}`);
     }
@@ -576,7 +579,7 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
 
     if (unticketed.length > 0) {
       failures.push(`trailer:${unticketed.join('|')}`);
-      reasons.push(`Commit trailer: ${unticketed.length === 1 ? 'this commit lacks' : 'these commits lack'} a \`${trailerKey(ctx)}: <PROJECT>-<n>\` trailer. Add it (for example \`git commit --amend\` or a reword) and stop again.\n${unticketed.map((u) => `  ${u}`).join('\n')}`);
+      reasons.push(`Commit trailer: ${unticketed.length === 1 ? 'this commit lacks' : 'these commits lack'} a \`${trailerKey(ctx)}: <PROJECT>-<n>\` trailer. Add it (for example \`git commit --amend\` or a reword) and stop again. If a flagged commit is not HEAD or is already pushed, reword it with \`git rebase -i\`, then \`git push --force-with-lease\` to the feature branch.\n${unticketed.map((u) => `  ${u}`).join('\n')}`);
     }
 
     if (scoped) {

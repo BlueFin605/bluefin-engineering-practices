@@ -267,6 +267,26 @@ describe('protected-branch bypasses (BEP-110)', () => {
     }
     expect(await decide('echo `git push origin x`')).not.toBe('deny');
   });
+  it.each([
+    ['git push origin $(git branch --show-current)', 'Bash'],
+    ['git push origin "$(git branch --show-current)"', 'Bash'],
+    ['git push origin $(git rev-parse --abbrev-ref HEAD)', 'Bash'],
+    ['git push origin `git branch --show-current`', 'Bash'],
+    ['git push origin (git branch --show-current)', 'PowerShell'],
+    ['git push origin $(git branch --show-current)', 'PowerShell'],
+    ['git push origin HEAD:$(git branch --show-current)', 'Bash'],
+  ])('resolves the current-branch idiom %s to the current branch', async (command, tool) => {
+    expect(await decide(command, { tool, git: git('feature/x') })).toBe('allow');
+    expect(await decide(command, { tool, git: git('master') })).toBe('deny');
+  });
+  it('treats a heads/<protected> destination like refs/heads/<protected>', async () => {
+    expect(await decide('git push origin HEAD:heads/master')).toBe('deny');
+    expect(await decide('git push origin HEAD:heads/feature/x')).toBe('allow');
+  });
+  it('still denies other substitutions', async () => {
+    expect(await decide('git push origin $(git branch --show-current)x')).toBe('deny');
+    expect(await decide('git push origin $(echo master)')).toBe('deny');
+  });
   it('fails closed when the protected-branch check throws', async () => {
     const { output } = await runHook('PreToolUse', pre('git push origin master'), {
       exec: gh('[]'), git: git(), sleep: () => {}, log: undefined, projectDir: CWD, protectedBranches: /** @type {any} */ (42),

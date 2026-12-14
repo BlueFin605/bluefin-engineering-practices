@@ -32,7 +32,7 @@ flowchart LR
 | `core/hooks/dod.js` | Definition-of-Done gate: change detection, session scoping, per-package cache, branch rule, loop guard. |
 | `core/hooks/agents.js`, `subagent-start.js`, `subagent-stop.js` | Running-subagent registry (`agents.json`) and the `SubagentStart`/`SubagentStop` entry scripts. |
 | `core/hooks/session-start.js`, `session-audit.js` | `SessionStart` entry script and the `session.started` handler: per-repo audit (at most once per 24 h, `repo-audit.json`), never blocks; `auditAdvisory` feeds the `pr.changed` comment. |
-| `core/hooks/session-files.js` | Per-session list of files edited (`session-files.json`): `sessionFiles(ctx)` is what the gate reads. The baseline also stores each repo's HEAD (`takeHeads`, `sessionHeads`) for the commit trailer check. |
+| `core/hooks/session-files.js` | Per-session list of files edited (`session-files.json`): `sessionFiles(ctx)` is what the gate reads. The baseline also stores each repo's HEAD (`takeHeads`, `sessionHeads`), its remote-tracking tips (`takeRemotes`, `sessionRemotes`) and the session start time (`started`) for the commit trailer check. |
 | `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`; runs the sync itself when the plan has no keys. |
 | `core/hooks/plan-sync.js` | Shared Jira sync step (`syncPlanFile`) and `reviews.json` state (`syncedHash`), used by the plan review and `plan.approved`. |
 | `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff (even when a check failed), post one comment. |

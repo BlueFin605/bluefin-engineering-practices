@@ -1,9 +1,15 @@
-import { humanOnlyCommands } from './config.js';
+import { humanOnlyCommands, protectedBranches } from './config.js';
 
 /** A `gh api` path that triggers a workflow or event dispatch, with or without a trailing slash or query string. */
 const DISPATCHES = /\/dispatches\/?(?:\?.*)?$/;
 /** A `gh api` path that merges a pull request (`PUT repos/o/r/pulls/N/merge`). */
 const PR_MERGE = /(?:^|\/)pulls\/\d+\/merge\/?(?:\?.*)?$/;
+/** A `gh api` path that re-runs a workflow run (`POST repos/o/r/actions/runs/N/rerun` or `/rerun-failed-jobs`). */
+const RUN_RERUN = /\/actions\/runs\/\d+\/(?:rerun|rerun-failed-jobs)\/?(?:\?.*)?$/;
+/** A `gh api` path that merges a branch (`POST repos/o/r/merges`). */
+const BRANCH_MERGE = /(?:^|\/)repos\/[^/]+\/[^/]+\/merges\/?(?:\?.*)?$/;
+/** A `gh api` path to a branch ref (`git/refs/heads/<name>`), whose writes move or delete the branch. */
+const REF_HEAD = /\/git\/refs\/heads\/([^?]+?)\/?(?:\?.*)?$/;
 /** GraphQL mutations that merge a pull request or arm auto-merge. */
 const GRAPHQL_MERGE = /mergePullRequest|enablePullRequestAutoMerge/i;
 /** `gh` global flags that take the next word as their value. */
@@ -26,19 +32,38 @@ function withoutGhFlags(tokens) {
 }
 
 /**
+ * Does a `gh api` call write (a non-GET method, or fields that make gh default to POST)?
+ * @param {string[]} rest Tokens after `gh api`.
+ */
+function ghApiWrites(rest) {
+  const at = rest.findIndex((t) => t === '-X' || t === '--method' || /^(?:-X|--method=)./.test(t));
+  if (at >= 0) {
+    const t = rest[at];
+    const m = t === '-X' || t === '--method' ? rest[at + 1] : t.replace(/^(?:-X|--method=)/, '');
+    return typeof m === 'string' && m.toUpperCase() !== 'GET';
+  }
+  return rest.some((t) => /^(?:-f|-F|--field|--raw-field|--input)/.test(t));
+}
+
+/**
  * The human-only rule a parsed command breaks, if any: `gh api` to a path ending in `/dispatches` or
  * `/pulls/N/merge` (any method or flags), `gh api graphql` with a merge or auto-merge mutation, or a
  * command whose leading words equal a built-in or configured prefix.
  * @param {string[]} rawTokens Program first, then its arguments.
  * @param {string[][]} prefixes
+ * @param {string[]} [protectedNames] Protected branches, for `git/refs/heads/<name>` writes.
  * @returns {string|undefined} The matched command, for the denial reason.
  */
-export function humanOnlyMatch(rawTokens, prefixes) {
+export function humanOnlyMatch(rawTokens, prefixes, protectedNames = ['master', 'main']) {
   const tokens = withoutGhFlags(rawTokens);
   if (tokens[0] === 'gh' && tokens[1] === 'api') {
     const rest = tokens.slice(2);
     if (rest.some((t) => DISPATCHES.test(t))) return 'gh api .../dispatches';
     if (rest.some((t) => PR_MERGE.test(t))) return 'gh api .../pulls/N/merge';
+    if (rest.some((t) => RUN_RERUN.test(t))) return 'gh api .../actions/runs/N/rerun';
+    if (rest.some((t) => BRANCH_MERGE.test(t))) return 'gh api .../merges';
+    const ref = rest.map((t) => REF_HEAD.exec(t)?.[1]).find((b) => b !== undefined && protectedNames.some((p) => p === b));
+    if (ref !== undefined && ghApiWrites(rest)) return `gh api .../git/refs/heads/${ref}`;
     if (rest.includes('graphql') && rest.some((t) => GRAPHQL_MERGE.test(t))) return 'gh api graphql (merge mutation)';
   }
   const hit = prefixes.find((p) => p.every((word, i) => tokens[i] === word));
@@ -72,7 +97,7 @@ function check(ctx) {
   const prefixes = humanOnlyCommands(ctx);
   for (const c of commands) {
     const tokens = Array.isArray(c?.tokens) ? c.tokens.filter((/** @type {unknown} */ t) => typeof t === 'string') : [];
-    const hit = humanOnlyMatch(tokens, prefixes);
+    const hit = humanOnlyMatch(tokens, prefixes, protectedBranches(ctx));
     if (hit) {
       const owner = ctx.humanOwner ?? 'a human';
       return {

@@ -142,6 +142,41 @@ describe('commit trailer check at task.closing', () => {
       git(['push', '-q', 'origin', 'master'], other);
     };
 
+    it('a pulled GitHub web squash commit (own author, noreply committer)', async () => {
+      const other = withOrigin();
+      begin();
+      write('web.txt', 'x', other);
+      git(['add', '.'], other);
+      execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'web squash, no trailer'], {
+        cwd: other, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_EMAIL: 'noreply@github.com' },
+      });
+      git(['push', '-q', 'origin', 'master'], other);
+      git(['pull', '-q', '--no-rebase', '--ff-only', 'origin', 'master']);
+      expect((await stop()).decision).toBe('allow');
+    });
+
+    it('flags a backdated own commit made during the session', async () => {
+      begin();
+      write('back.txt', 'x');
+      git(['add', '.']);
+      const past = '2020-01-01T00:00:00 +0000';
+      execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'backdated, no trailer', '--date', past], { cwd: work, stdio: 'pipe' });
+      const r = await stop();
+      expect(r.decision).toBe('block');
+      expect(r.reason).toContain('backdated, no trailer');
+    });
+
+    it('does not flag an own pre-session commit that a rebase re-committed', async () => {
+      const other = withOrigin();
+      git(['switch', '-q', '-c', 'feature/y']);
+      commit('old own, no trailer');
+      begin();
+      otherCommit(other, 'theirs');
+      git(['fetch', '-q', 'origin']);
+      git(['rebase', '-q', 'origin/master']);
+      expect((await stop()).decision).toBe('allow');
+    });
+
     it('flags the session\'s own un-trailered commit that it pushed before Stop', async () => {
       withOrigin();
       git(['switch', '-q', '-c', 'feature/y']);

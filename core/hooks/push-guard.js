@@ -3,12 +3,17 @@ import { protectedBranches } from './config.js';
 import { defaultGit } from './dod.js';
 import { execWithRetry } from './retry.js';
 
+/** A substitution that is exactly the current branch name: the same as HEAD, so it can be resolved. */
+const CURRENT_BRANCH = /^(?:\$?\(\s*|`\s*)git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD)\s*(?:\)|`)$/;
+
 /** Revision suffixes (`~2`, `^`, `^0`, `@{0}`), which are never part of a branch name. */
 const REVISION_SUFFIX = /(?:[~^]\d*|@\{[^}]*\})+$/;
 
 /**
  * The branch a refspec writes to on the remote, or undefined for tags and anything that is not a branch.
- * `x` and `HEAD:x` and `src:refs/heads/x` give `x`; bare `HEAD` or `@` gives `HEAD` (the caller resolves it).
+ * `x` and `HEAD:x` and `src:refs/heads/x` (or `heads/x`) give `x`; bare `HEAD`, `@` or a substitution that is exactly the
+ * current branch (`$(git branch --show-current)`, `$(git rev-parse --abbrev-ref HEAD)`, backticks, PowerShell `(...)`) gives
+ * `HEAD` (the caller resolves it).
  * A glob refspec keeps its `*` (`refs/heads/*` gives `*`).
  * @param {string} refspec
  * @returns {string|undefined}
@@ -18,8 +23,8 @@ export function refspecBranch(refspec) {
   const raw = spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec;
   const dst = raw.replace(REVISION_SUFFIX, ''); // `master~0`, `master^`, `master@{0}` still write to master
   if (!dst || dst.startsWith('refs/tags/') || dst === 'tag') return undefined;
-  if (dst === '@') return 'HEAD';
-  return dst.replace(/^refs\/heads\//, '');
+  if (dst === '@' || CURRENT_BRANCH.test(dst.replace(/^(["'])(.*)\1$/, '$2'))) return 'HEAD';
+  return dst.replace(/^(?:refs\/)?heads\//, '');
 }
 
 /**

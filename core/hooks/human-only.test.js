@@ -278,7 +278,7 @@ describe('shell parser round 2 (BEP-114)', () => {
       expect(pushes('x=$(git push origin feature/x)').map((e) => e.data.refs)).toEqual([['origin', 'feature/x']]);
     });
     it('still asks for a literal branch when the push target is computed', async () => {
-      expect(reasonOf(await guard('git push origin $(git branch --show-current)'))).toMatch(/name the branch literally/);
+      expect(reasonOf(await guard('git push origin $(echo master)'))).toMatch(/name the branch literally/);
     });
     it('denies a substitution nested too deep to parse', async () => {
       let deep = 'gh pr view 5';
@@ -308,5 +308,32 @@ describe('shell parser round 2 (BEP-114)', () => {
     it.each(['watch -n 5 gh pr checks', 'find . -name "*.js" -exec grep -l push {} +', 'find . -type f'])('allows %s', async (command) => {
       expect((await guard(command)).output).toBeNull();
     });
+  });
+});
+
+describe('gh api reruns, merges and protected refs (BEP-118)', () => {
+  it.each([
+    'gh api -X POST repos/o/r/actions/runs/123/rerun',
+    'gh api repos/o/r/actions/runs/123/rerun/ --method POST',
+    'gh api repos/o/r/actions/runs/123/rerun-failed-jobs -X POST',
+    'gh api repos/o/r/actions/runs/123/rerun-failed-jobs/',
+    'gh api -X POST repos/o/r/merges -f base=master -f head=x',
+    'gh api repos/o/r/merges -f base=master -f head=x',
+    'gh api -X PATCH repos/o/r/git/refs/heads/master -f sha=abc',
+    'gh api -X DELETE repos/o/r/git/refs/heads/main',
+    'gh api repos/o/r/git/refs/heads/master -f sha=abc -F force=true',
+    'gh api --method=PATCH repos/o/r/git/refs/heads/master',
+  ])('denies %s', async (command) => {
+    expect(denied(await run(command))).toBe(true);
+  });
+  it.each([
+    'gh api repos/o/r/actions/runs/123',
+    'gh api repos/o/r/actions/runs/123/jobs',
+    'gh api repos/o/r/git/refs/heads/master',
+    'gh api -X GET repos/o/r/git/refs/heads/master',
+    'gh api -X PATCH repos/o/r/git/refs/heads/feature/x -f sha=abc',
+    'gh api repos/o/r/merges/abc',
+  ])('allows %s', async (command) => {
+    expect(denied(await run(command))).toBe(false);
   });
 });
