@@ -167,7 +167,7 @@ Plan task `owner` values are now `claude` | `human`. A `plan.yaml` using any oth
 | `npm run lint` | ESLint. |
 | `npm run test:jira` | Integration tests against a live Jira site. Needs credentials. |
 | `npm run test:reviewer` | Reviewer tests that call a real `claude -p`. Uses tokens. |
-| `node core/log-summary.js --log <file> [--since <ISO date>]` | Markdown report over the event log: events, blocks, escalations, durations, tokens and cost. |
+| `node core/log-summary.js --log <file> [--since <ISO date>]` | Markdown report over the event log: events, blocks, escalations, durations (mean, median, nearest-rank p90, max, count over 30 s), tokens and cost. |
 
 ## Practices included
 

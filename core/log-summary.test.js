@@ -113,14 +113,14 @@ describe('toMarkdown', () => {
     expect(md).toContain('- Period: 2026-11-30T09:00:00.000Z to 2026-12-03T11:00:00.000Z');
     expect(md).toContain('- Events: 11');
     expect(md).toContain('- Skipped (malformed): 1');
-    expect(md).toContain('## By event\n\n| Event | Count | Blocks | Block rate | Escalations | Mean ms | Tokens | Cost |');
-    expect(md).toContain('| task.closing | 6 | 2 | 33% | 1 | 141 | - | - |');
-    expect(md).toContain('| plan.drafted | 3 | 1 | 33% | 0 | 2400 | 15200 | $0.0971 |');
-    expect(md).toContain('| **Total** | 11 | 4 | 36% | 2 | 791 | 15200 | $0.0971 |');
+    expect(md).toContain('## By event\n\n| Event | Count | Blocks | Block rate | Escalations | Mean ms | Median ms | P90 ms | Max ms | Over 30s | Tokens | Cost |');
+    expect(md).toContain('| task.closing | 6 | 2 | 33% | 1 | 141 | 110 | 300 | 300 | 0 | - | - |');
+    expect(md).toContain('| plan.drafted | 3 | 1 | 33% | 0 | 2400 | 2400 | 3000 | 3000 | 0 | 15200 | $0.0971 |');
+    expect(md).toContain('| **Total** | 11 | 4 | 36% | 2 | 791 | 150 | 2400 | 3000 | 0 | 15200 | $0.0971 |');
     expect(md).toContain('## By repo');
-    expect(md).toContain('| example-api | 7 | 2 | 29% | 0 | 837 | 11300 | $0.0730 |');
+    expect(md).toContain('| example-api | 7 | 2 | 29% | 0 | 837 | 120 | 3000 | 3000 | 0 | 11300 | $0.0730 |');
     expect(md).toContain('## By initiative');
-    expect(md).toContain('| init-checkout | 3 | 0 | 0% | 1 | 905 | 5100 | $0.0312 |');
+    expect(md).toContain('| init-checkout | 3 | 0 | 0% | 1 | 905 | 300 | 2400 | 2400 | 0 | 5100 | $0.0312 |');
     expect(md).toContain('## Escalations');
     expect(md).toContain(
       '- 2026-12-02T14:00:00.000Z `pr.changed`: review found a security-sensitive change; needs human review',
@@ -185,5 +185,67 @@ describe('CLI', () => {
 
   it('exits 2 when --log is missing', () => {
     expect(run([]).status).toBe(2);
+  });
+});
+
+describe('duration stats', () => {
+  /** @param {(number|undefined)[]} durations */
+  const events = (durations) =>
+    durations.map((d, i) =>
+      JSON.stringify({
+        ts: `2026-12-01T00:00:${String(i).padStart(2, '0')}.000Z`,
+        event: 'task.closing',
+        ...(d === undefined ? {} : { durationMs: d }),
+      }),
+    );
+  const stats = (/** @type {(number|undefined)[]} */ d) => byKey(summarize(events(d)).byEvent, 'task.closing');
+
+  it('takes the middle value for an odd count', () => {
+    const a = stats([30, 10, 20]);
+    expect(a.medianMs).toBe(20);
+    expect(a.maxMs).toBe(30);
+  });
+
+  it('averages the two middle values for an even count', () => {
+    expect(stats([40, 10, 30, 20]).medianMs).toBe(25);
+  });
+
+  it('uses nearest-rank for p90', () => {
+    // ranks 1..10: ceil(0.9 * 10) = 9th value
+    expect(stats([1, 2, 3, 4, 5, 6, 7, 8, 9, 100]).p90Ms).toBe(9);
+    expect(stats([5]).p90Ms).toBe(5);
+    expect(stats([1, 2, 3]).p90Ms).toBe(3);
+  });
+
+  it('ignores entries with no durationMs', () => {
+    const a = stats([undefined, 10, undefined, 30, 20]);
+    expect(a.count).toBe(5);
+    expect(a.medianMs).toBe(20);
+    expect(a.maxMs).toBe(30);
+    expect(a.meanMs).toBe(20);
+  });
+
+  it('is null when no entry has a duration, and renders as a dash', () => {
+    const a = stats([undefined, undefined]);
+    expect(a.medianMs).toBeNull();
+    expect(a.p90Ms).toBeNull();
+    expect(a.maxMs).toBeNull();
+    expect(a.over30s).toBe(0);
+    expect(toMarkdown(summarize(events([undefined])))).toContain('| task.closing | 1 | 0 | 0% | 0 | - | - | - | - | 0 | - | - |');
+  });
+
+  it('counts entries strictly over 30 s', () => {
+    expect(stats([29999, 30000, 30001, 45000, undefined]).over30s).toBe(2);
+  });
+
+  it('renders the stats in the Markdown table', () => {
+    expect(toMarkdown(summarize(events([10, 20, 40000])))).toContain(
+      '| task.closing | 3 | 0 | 0% | 0 | 13343 | 20 | 40000 | 40000 | 1 | - | - |',
+    );
+  });
+
+  it('exposes the stats in the JSON output', () => {
+    const json = JSON.parse(JSON.stringify(summarize(events([10, 20, 40000]))));
+    expect(json.all).toMatchObject({ medianMs: 20, p90Ms: 40000, maxMs: 40000, over30s: 1 });
   });
 });

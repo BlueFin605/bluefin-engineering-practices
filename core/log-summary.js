@@ -35,6 +35,10 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {number} blockRate Fraction from 0 to 1.
  * @property {number} escalations
  * @property {number|null} meanMs Mean of `durationMs`.
+ * @property {number|null} medianMs Median of `durationMs`.
+ * @property {number|null} p90Ms 90th percentile of `durationMs` (nearest rank).
+ * @property {number|null} maxMs Largest `durationMs`.
+ * @property {number} over30s Lines whose `durationMs` is over 30 000 ms.
  * @property {number|null} tokens Sum of `tokens`.
  * @property {number|null} costUsd Sum of `costUsd`.
  */
@@ -118,6 +122,30 @@ function parseLine(line) {
   return /** @type {Entry} */ (value);
 }
 
+/** A duration over this many milliseconds counts as slow. */
+const SLOW_MS = 30000;
+
+/**
+ * Nearest-rank percentile: the value at 1-based rank ceil(p/100 * n) of the sorted list,
+ * always an actual observation (no interpolation).
+ *
+ * @param {number[]} sorted Ascending, non-empty.
+ * @param {number} p Percentile from 1 to 100.
+ * @returns {number}
+ */
+function nearestRank(sorted, p) {
+  return sorted[Math.max(1, Math.ceil((p / 100) * sorted.length)) - 1];
+}
+
+/**
+ * @param {number[]} sorted Ascending, non-empty.
+ * @returns {number} Middle value, or the mean of the two middle values for an even count.
+ */
+function median(sorted) {
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 /**
  * @param {string} key
  * @param {Entry[]} entries
@@ -131,6 +159,7 @@ function aggregate(key, entries) {
   const durations = entries.map((e) => finite(e.durationMs)).filter((v) => v !== null);
   const tokens = entries.map((e) => finite(e.tokens)).filter((v) => v !== null);
   const costs = entries.map((e) => finite(e.costUsd)).filter((v) => v !== null);
+  const sorted = [...durations].sort((a, b) => a - b);
   const sum = (/** @type {number[]} */ xs) => xs.reduce((a, b) => a + b, 0);
   return {
     key,
@@ -140,6 +169,10 @@ function aggregate(key, entries) {
     blockRate: count === 0 ? 0 : blocks / count,
     escalations,
     meanMs: durations.length === 0 ? null : sum(durations) / durations.length,
+    medianMs: sorted.length === 0 ? null : median(sorted),
+    p90Ms: sorted.length === 0 ? null : nearestRank(sorted, 90),
+    maxMs: sorted.length === 0 ? null : sorted[sorted.length - 1],
+    over30s: durations.filter((v) => v > SLOW_MS).length,
     tokens: tokens.length === 0 ? null : sum(tokens),
     costUsd: costs.length === 0 ? null : sum(costs),
   };
@@ -219,9 +252,10 @@ export function summarize(lines, { since } = {}) {
  */
 function metricCells(a) {
   const mean = a.meanMs === null ? '-' : String(Math.round(a.meanMs));
+  const ms = (/** @type {number|null} */ v) => (v === null ? '-' : String(Math.round(v)));
   const tokens = a.tokens === null ? '-' : String(Math.round(a.tokens));
   const cost = a.costUsd === null ? '-' : `$${a.costUsd.toFixed(4)}`;
-  return `${a.count} | ${a.blocks} | ${Math.round(a.blockRate * 100)}% | ${a.escalations} | ${mean} | ${tokens} | ${cost}`;
+  return `${a.count} | ${a.blocks} | ${Math.round(a.blockRate * 100)}% | ${a.escalations} | ${mean} | ${ms(a.medianMs)} | ${ms(a.p90Ms)} | ${ms(a.maxMs)} | ${a.over30s} | ${tokens} | ${cost}`;
 }
 
 /**
@@ -235,8 +269,8 @@ function section(title, label, rows, total) {
   const lines = [
     `## ${title}`,
     '',
-    `| ${label} | Count | Blocks | Block rate | Escalations | Mean ms | Tokens | Cost |`,
-    '|---|---|---|---|---|---|---|---|',
+    `| ${label} | Count | Blocks | Block rate | Escalations | Mean ms | Median ms | P90 ms | Max ms | Over 30s | Tokens | Cost |`,
+    '|---|---|---|---|---|---|---|---|---|---|---|---|',
     ...rows.map((a) => `| ${cell(a.key)} | ${metricCells(a)} |`),
   ];
   if (total) lines.push(`| **Total** | ${metricCells(total)} |`);
