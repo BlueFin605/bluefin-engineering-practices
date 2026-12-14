@@ -20,6 +20,7 @@ import { loadRepoInitiatives } from './initiative.js';
  * @property {string|undefined} projectDir Claude Code project directory (env CLAUDE_PROJECT_DIR), when set.
  * @property {string|undefined} humanOwner How plan tickets name the human owner (BEP_CONFIG `humanOwner`; default "human owner").
  * @property {string|undefined} humanLabel Jira label put on human-owned tasks (BEP_CONFIG `humanLabel`; default "human").
+ * @property {string|undefined} trailerKey Commit trailer key that names the ticket (BEP_CONFIG `trailerKey`; default "Kanban"); read it with `trailerKey()`.
  * @property {Partial<StatusNames>|undefined} statuses Tracker status names that differ from the defaults (BEP_CONFIG `statuses`: `backlog`, `ready`, `waitingForHuman`); read them with `statusNames`.
  * @property {string[]|undefined} protectedBranches Branch names never committed to directly (BEP_CONFIG `protectedBranches`); read it with `protectedBranches()`.
  * @property {string[]|undefined} humanOnlyCommands Extra command prefixes only the human may run (BEP_CONFIG `humanOnlyCommands`: a list of strings such as `"npm run deploy"`); read it with `humanOnlyCommands()`.
@@ -54,6 +55,19 @@ export const statusNames = (config) => ({ ...DEFAULT_STATUSES, ...config?.status
  */
 export const protectedBranches = (config) => [...(config?.protectedBranches ?? DEFAULT_PROTECTED_BRANCHES)];
 
+/** @type {string} */
+export const DEFAULT_TRAILER_KEY = 'Kanban';
+
+/** A git trailer key: a letter, then letters, digits and hyphens. */
+const TRAILER_KEY = /^[A-Za-z][A-Za-z0-9-]*$/;
+
+/**
+ * The commit trailer key that names the ticket (configured, else `Kanban`).
+ * @param {{trailerKey?: string}|undefined} config Hook config or handler context.
+ * @returns {string}
+ */
+export const trailerKey = (config) => config?.trailerKey ?? DEFAULT_TRAILER_KEY;
+
 /**
  * Command prefixes nobody but the human runs, whatever the config says. Each is the leading
  * words of a command; `gh api` calls to a `/dispatches` path are handled separately (see human-only.js).
@@ -72,7 +86,7 @@ export const humanOnlyCommands = (config) => [...DEFAULT_HUMAN_ONLY_COMMANDS, ..
  * Validate the `statuses` and `protectedBranches` BEP_CONFIG keys. Bad values never throw: they are
  * left out (the defaults apply) and described in `warnings`.
  * @param {Record<string, unknown>} file
- * @returns {{statuses: Partial<StatusNames>|undefined, protectedBranches: string[]|undefined, humanOnlyCommands: string[]|undefined, warnings: string[]}}
+ * @returns {{trailerKey: string|undefined, statuses: Partial<StatusNames>|undefined, protectedBranches: string[]|undefined, humanOnlyCommands: string[]|undefined, warnings: string[]}}
  */
 function resolveNames(file) {
   /** @type {string[]} */
@@ -104,7 +118,13 @@ function resolveNames(file) {
     if (Array.isArray(h) && h.every((x) => typeof x === 'string' && x.trim())) humanOnly = /** @type {string[]} */ (h);
     else warnings.push('BEP_CONFIG "humanOnlyCommands" must be a list of non-empty strings such as "npm run deploy"; only the built-in human-only commands apply');
   }
-  return { statuses: Object.keys(found).length > 0 ? found : undefined, protectedBranches: branches, humanOnlyCommands: humanOnly, warnings };
+  let trailer;
+  const t = file.trailerKey;
+  if (t !== undefined) {
+    if (typeof t === 'string' && TRAILER_KEY.test(t)) trailer = t;
+    else warnings.push(`BEP_CONFIG "trailerKey" must be a trailer key (letters, digits and hyphens, starting with a letter); using "${DEFAULT_TRAILER_KEY}"`);
+  }
+  return { trailerKey: trailer, statuses: Object.keys(found).length > 0 ? found : undefined, protectedBranches: branches, humanOnlyCommands: humanOnly, warnings };
 }
 
 /**
@@ -195,6 +215,7 @@ export function parseConfig(argv, env, cwd) {
   const jiraResolved = resolveJira(cli, file, cwd);
   const names = resolveNames(file);
   return {
+    trailerKey: names.trailerKey,
     statuses: names.statuses,
     protectedBranches: names.protectedBranches,
     humanOnlyCommands: names.humanOnlyCommands,

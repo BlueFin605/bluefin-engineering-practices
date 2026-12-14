@@ -9,7 +9,7 @@ import { DEFAULT_DEADLINE_MS } from './limits.js';
 import { projectRoot, readJson, writeJsonAtomic } from '../state.js';
 import { defaultGit, scanRepos } from './dod.js';
 import { startAgent, stopAgent } from './agents.js';
-import { finalizeSession, hasBaseline, recordEdit, recordSnapshot, takeSnapshot } from './session-files.js';
+import { finalizeSession, hasBaseline, recordEdit, recordSnapshot, takeHeads, takeSnapshot } from './session-files.js';
 import { rmSync } from 'node:fs';
 
 /**
@@ -35,6 +35,7 @@ import { rmSync } from 'node:fs';
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer.
  * @property {string} [humanOwner] How plan tickets name the human owner.
  * @property {string} [humanLabel] Jira label for human-owned tasks.
+ * @property {string} [trailerKey] Commit trailer key that names the ticket (default `Kanban`).
  * @property {Partial<import('./config.js').StatusNames>} [statuses] Tracker status names that differ from the defaults.
  * @property {string[]} [protectedBranches] Protected branch names (default `master`, `main`).
  * @property {string[]} [humanOnlyCommands] Extra command prefixes only the human may run.
@@ -161,7 +162,7 @@ function trackSessionFiles(hookType, payload, ctx, git) {
     const scans = scanRepos(git, projectRoot(ctx));
     if (!scans) return undefined;
     const dirty = takeSnapshot(scans);
-    if (first) recordSnapshot(ctx, dirty);
+    if (first) recordSnapshot(ctx, dirty, undefined, undefined, takeHeads(scans));
     else finalizeSession(ctx, dirty);
     return scans;
   } catch (err) {
@@ -235,7 +236,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };

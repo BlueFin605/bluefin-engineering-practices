@@ -5,7 +5,7 @@ import { readJson, stateDirOf, withFileLock, writeJsonAtomic } from '../state.js
  * Per-session record of the files a Claude Code session edited, kept in `<state dir>/session-files.json`
  * so the Definition-of-Done gate can limit itself to this session's own work.
  *
- * State shape: `{sessions: {[sessionId]: {updated: ms, baseline?: string[], files: {[absPath]: {source, agentId?, agentType?}}}}}`.
+ * State shape: `{sessions: {[sessionId]: {updated: ms, baseline?: string[], heads?: {[repoRoot]: sha}, files: {[absPath]: {source, agentId?, agentType?}}}}}`.
  * `source` is `edit` (a Write/Edit/MultiEdit tool call) or `bash` (dirty at Stop but not in the
  * session's first-event snapshot, e.g. a formatter or `git mv`). Paths are absolute with forward slashes.
  *
@@ -14,7 +14,8 @@ import { readJson, stateDirOf, withFileLock, writeJsonAtomic } from '../state.js
  * write and each session keeps at most {@link MAX_FILES} files (oldest dropped first).
  *
  * @typedef {{source: 'edit'|'bash', agentId?: string, agentType?: string}} FileEntry
- * @typedef {{updated: number, baseline?: string[], files: Record<string, FileEntry>}} SessionRecord
+ * `heads` is each scanned repo's HEAD commit at the baseline, so the gate can list the commits the session made.
+ * @typedef {{updated: number, baseline?: string[], heads?: Record<string, string>, files: Record<string, FileEntry>}} SessionRecord
  * @typedef {{stateDir?: string, projectDir?: string, cwd: string, payload?: Record<string, any>}} SessionCtx
  */
 
@@ -119,6 +120,25 @@ export function takeSnapshot(scans) {
 }
 
 /**
+ * HEAD commit of each scanned repo, keyed by absolute root (forward slashes). Unborn repos are left out.
+ * @param {Array<{root: string, head?: string}>} scans
+ * @returns {Record<string, string>}
+ */
+export function takeHeads(scans) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const s of scans) if (s.head) out[slash(s.root)] = s.head;
+  return out;
+}
+
+/** The session's baseline HEAD per repo root (empty when none was recorded). @param {SessionCtx} ctx @param {string} [sessionId] @returns {Record<string, string>} */
+export function sessionHeads(ctx, sessionId) {
+  const id = sessionIdOf(ctx, sessionId);
+  const heads = typeof id === 'string' && id ? load(stateFile(ctx), Date.now()).sessions[id]?.heads : undefined;
+  return heads && typeof heads === 'object' ? heads : {};
+}
+
+/**
  * Paths dirty now that were not dirty in the baseline.
  * @param {string[]} baseline @param {string[]} current
  * @returns {string[]}
@@ -131,13 +151,15 @@ export function diffSnapshot(baseline, current) {
 /**
  * Store the session's baseline of dirty paths. Only the first call per session is kept.
  * @param {SessionCtx} ctx @param {string[]} dirty @param {number} [now]
- * @param {string} [sessionId]
+ * @param {string} [sessionId] @param {Record<string, string>} [heads] Each repo's HEAD at this moment (see {@link takeHeads}).
  */
-export function recordSnapshot(ctx, dirty, now = Date.now(), sessionId) {
+export function recordSnapshot(ctx, dirty, now = Date.now(), sessionId, heads) {
   const id = sessionIdOf(ctx, sessionId);
   if (typeof id !== 'string' || !id) return;
   update(ctx, id, now, (rec) => {
-    rec.baseline ??= dirty;
+    if (rec.baseline) return;
+    rec.baseline = dirty;
+    if (heads) rec.heads = heads;
   });
 }
 

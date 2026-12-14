@@ -40,6 +40,8 @@ Every loop-guard give-up and every deadline skip sets a top-level `systemMessage
 
 Data shapes from the AI-DLC adapter (`adapters/aidlc`): `plan.drafted {recordDir, planPath, planYamlPath, hash, changedFiles}`, `plan.approved {recordDir, approvedAt, planYamlPath}`.
 
+The Definition-of-Done gate also checks the commits the session made (since the HEAD recorded with the session baseline, per scanned repo, one `git log --no-merges` each): each non-merge commit needs a `<trailerKey>: <PROJECT>-<n>` trailer, `trailerKey` from BEP_CONFIG (default `Kanban`). Missing ones block Stop, listing short SHA and subject; no new commits means no check, and a git failure fails open.
+
 Tickets for human-owned tasks name the owner via BEP_CONFIG `humanOwner` (default "human owner") and carry the Jira label from BEP_CONFIG `humanLabel` (default `human`).
 
 The default `plan.approved` handler reads `plan.yaml` (`data.planYamlPath`, else `<recordDir>/inception/delivery-planning/plan.yaml`) and moves its Jira tickets to `Ready` (human tasks without `after` to `Waiting for Action`, human tasks with `after` untouched). Only tickets still in `Backlog` move: a plan approved again mid-build never drags `In Progress` or `Done` work back; others are logged as skipped. Transitions are looked up per issue. It needs the `jira` hook config (`--jira-config <json file>` with `--jira-config-path`, default `practices.jira`, or a `jira` key in `BEP_CONFIG`). Failures and missing config are logged as an escalation and never block.

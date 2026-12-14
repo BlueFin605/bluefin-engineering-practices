@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_PROTECTED_BRANCHES, DEFAULT_STATUSES, humanOnlyCommands, parseConfig, protectedBranches, statusNames } from './config.js';
+import { DEFAULT_PROTECTED_BRANCHES, DEFAULT_STATUSES, humanOnlyCommands, parseConfig, protectedBranches, statusNames, trailerKey } from './config.js';
 
 let dir;
 beforeEach(() => {
@@ -106,6 +106,26 @@ describe('parseConfig humanOnlyCommands', () => {
       const c = withFile({ humanOnlyCommands: bad });
       expect(c.configWarnings.join(' ')).toContain('humanOnlyCommands');
       expect(humanOnlyCommands(c)).toHaveLength(2);
+    }
+  });
+});
+
+describe('parseConfig trailerKey', () => {
+  it('defaults to Kanban', () => {
+    const c = withFile({});
+    expect(c.trailerKey).toBeUndefined();
+    expect(trailerKey(c)).toBe('Kanban');
+  });
+  it('takes a valid key', () => {
+    const c = withFile({ trailerKey: 'Ticket' });
+    expect(c.configWarnings).toEqual([]);
+    expect(trailerKey(c)).toBe('Ticket');
+  });
+  it('warns and keeps the default on a bad value', () => {
+    for (const bad of ['', 'two words', 'a:b', 5, ['x']]) {
+      const c = withFile({ trailerKey: bad });
+      expect(c.configWarnings.join(' ')).toContain('trailerKey');
+      expect(trailerKey(c)).toBe('Kanban');
     }
   });
 });

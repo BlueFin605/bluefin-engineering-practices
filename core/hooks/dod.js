@@ -5,11 +5,11 @@ import { join, relative, resolve } from 'node:path';
 import { repoName } from '../log.js';
 import { resolveProjectDir, runChecks } from '../gates/index.js';
 import { matchFiles, selectPieces } from '../loader/index.js';
-import { protectedBranches } from './config.js';
+import { protectedBranches, trailerKey } from './config.js';
 import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { runningAgents } from './agents.js';
-import { hasBaseline, sessionFileEntries } from './session-files.js';
+import { hasBaseline, sessionFileEntries, sessionHeads } from './session-files.js';
 
 /**
  * Definition-of-Done gate for `task.closing`: detect changes across the top repo and its
@@ -355,6 +355,39 @@ function branchViolations(/** @type {GitRunner} */ git, /** @type {RepoChanges[]
   return out;
 }
 
+const TICKET_VALUE = /^[A-Z][A-Z0-9]+-\d+$/;
+
+/**
+ * Commits the session made that lack a ticket trailer. For each scanned repo whose HEAD moved since the
+ * session baseline, one `git log --no-merges <baseline>..HEAD` reads each commit's trailers; a commit
+ * needs `<key>: <PROJECT>-<n>`. Merge commits are exempt. A repo with no baseline, no new commits, or a
+ * failing git call is skipped (fail open).
+ * @param {GitRunner} git @param {RepoScan[]} scans @param {Record<string, string>} heads Baseline HEAD per repo root.
+ * @param {string} key Trailer key.
+ * @returns {string[]} One line per offending commit.
+ */
+function trailerViolations(git, scans, heads, key) {
+  /** @type {string[]} */
+  const out = [];
+  for (const s of scans) {
+    const from = heads[slash(s.root)];
+    if (!from || !s.head || from === s.head) continue;
+    let log;
+    try {
+      log = git(['log', '--no-merges', `--format=%h%x1f%s%x1f%(trailers:key=${key},valueonly,unfold)%x1e`, `${from}..HEAD`], s.root);
+    } catch {
+      continue;
+    }
+    for (const rec of log.split('\x1e')) {
+      const [sha, subject = '', values = ''] = rec.replace(/^\s+/, '').split('\x1f');
+      if (!sha) continue;
+      if (values.split(/\r?\n/).some((v) => TICKET_VALUE.test(v.trim()))) continue;
+      out.push(`${s.prefix ? `${s.prefix}: ` : ''}${sha.trim()} ${subject.trim()}`);
+    }
+  }
+  return out;
+}
+
 /**
  * Run the Definition-of-Done gate.
  *
@@ -465,6 +498,8 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
     let repos;
     /** @type {string|undefined} */
     let fp;
+    /** @type {RepoScan[]|null|undefined} */
+    let scans;
     // Session scoping: only this session's own files are gated. A session with neither edits nor a
     // baseline (hook installed mid-session, no session id) gets the whole changed tree. Not used for a PR.
     const scoped = !opts.repo && tracked;
@@ -475,7 +510,7 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
       // Cheap first: HEAD and status per repo. Unchanged since a clean run means nothing to do,
       // which is every chat-only turn.
       // Stop already scanned for session attribution: reuse that scan when it covers the same root.
-      const scans = ctx.scans ?? scanRepos(git, projectRoot(ctx));
+      scans = ctx.scans ?? scanRepos(git, projectRoot(ctx));
       if (!scans) return { decision: 'allow' };
       fp = fingerprint(scans);
       if (scoped) fp = createHash('sha256').update(`${fp}\0${session.join('\0')}`).digest('hex');
@@ -489,7 +524,9 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
     const top = repos[0].root;
     const { files, present, hash } = summarise(repos);
     touched.push(...repos.filter((r) => r.files.length > 0).map((r) => repoName(r.root)));
-    if (files.length === 0) {
+    // Commits the session made need a ticket trailer. Checked before the empty-tree exit: a commit leaves a clean tree.
+    const unticketed = opts.repo || !scans || ctx.data?.agentId ? [] : trailerViolations(git, scans, sessionHeads(ctx), trailerKey(ctx));
+    if (files.length === 0 && unticketed.length === 0) {
       if (state.blocks > 0 || state.signature || fp) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0, ...(fp && { passFingerprint: fp, passEmpty: true }), ...(state.packages && { packages: state.packages }) }, opts.stateFile);
       return { decision: 'allow' };
     }
@@ -511,6 +548,11 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
     for (const v of opts.repo ? [] : branchViolations(git, repos, protectedBranches(ctx))) {
       failures.push(`branch-rule:${v}`);
       reasons.push(`Branch rule: ${v}`);
+    }
+
+    if (unticketed.length > 0) {
+      failures.push(`trailer:${unticketed.join('|')}`);
+      reasons.push(`Commit trailer: ${unticketed.length === 1 ? 'this commit lacks' : 'these commits lack'} a \`${trailerKey(ctx)}: <PROJECT>-<n>\` trailer. Add it (for example \`git commit --amend\` or a reword) and stop again.\n${unticketed.map((u) => `  ${u}`).join('\n')}`);
     }
 
     if (scoped) {
