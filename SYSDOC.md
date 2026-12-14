@@ -6,7 +6,7 @@ Practices as markdown pieces, plus the Claude Code hooks that load and enforce t
 
 ```mermaid
 flowchart LR
-    CC["Claude Code hook<br/>Stop / PostToolUse"] --> CLI["hooks/cli.js<br/>config + stdin"]
+    CC["Claude Code hook<br/>Stop / PreToolUse / PostToolUse"] --> CLI["hooks/cli.js<br/>config + stdin"]
     CLI --> RUN["hooks/run.js<br/>runHook"]
     RUN --> AD["adapters<br/>payload to events"]
     AD --> H["handlers<br/>one per event"]
@@ -20,10 +20,11 @@ flowchart LR
 | Path | Role |
 |---|---|
 | `core/context-size.js` | Generic context-size measurer: tokens (API count, else chars / 4) for files, globs, `@` import chains and skill descriptions, grouped. |
-| `core/hooks/stop.js`, `post-tool-use.js` | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
+| `core/hooks/stop.js`, `post-tool-use.js`, `pre-tool-use.js` | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
 | `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. |
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
-| `core/hooks/core-adapter.js` | Built-in adapter: `SessionStart` to `session.started`; `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
+| `core/hooks/core-adapter.js` | Built-in adapter: `SessionStart` to `session.started`; `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`; `PreToolUse` `git push` to `push.requested`. |
+| `core/hooks/push-guard.js` | `push.requested`: resolves the branch being pushed and denies the push when its PR has merged and none is open; fails open when `gh` fails. |
 | `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). The plan review posts its verdict on the Epic (findings as `[item] message`); the created comment id is logged as a `plan-comment` check, and a failed post is returned as a `systemMessage` on both the Stop and `plan.written` paths. |
 | `core/hooks/dod.js` | Definition-of-Done gate: change detection, session scoping, per-package cache, branch rule, loop guard. |
 | `core/hooks/agents.js`, `subagent-start.js`, `subagent-stop.js` | Running-subagent registry (`agents.json`) and the `SubagentStart`/`SubagentStop` entry scripts. |
@@ -44,7 +45,7 @@ flowchart LR
 
 ## Events
 
-Five neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `plan.drafted`, `plan.written`, `plan.approved`, `task.closing`, `pr.changed`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
+Six neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `plan.drafted`, `plan.written`, `plan.approved`, `task.closing`, `pr.changed`, `push.requested`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
 
 ## Loader
 

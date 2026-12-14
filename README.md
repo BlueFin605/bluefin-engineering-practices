@@ -39,6 +39,18 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/core/hooks/pre-tool-use.js\" --pack \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/practices\" --log \"$CLAUDE_PROJECT_DIR/.bep/events.jsonl\"",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Bash|Write|Edit|MultiEdit",
@@ -156,7 +168,7 @@ A piece with no `check` is guidance only. For `pr.changed`, text-only pieces bec
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs. |
 | `pr.changed` | A pull request was opened or its branch was pushed; checks and review re-run. |
 
-The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
+The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash call running `git push` becomes `push.requested`, which is denied when the branch's PR has already merged (see `pre-tool-use.js` above). Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
 
 ## Failure behavior
 

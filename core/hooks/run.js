@@ -72,6 +72,9 @@ export function mergeResults(results) {
  */
 export function buildResponse(hookType, merged) {
   const message = merged.systemMessage ? { systemMessage: merged.systemMessage } : {};
+  if (merged.decision === 'block' && hookType === 'PreToolUse') {
+    return { hookSpecificOutput: { hookEventName: hookType, permissionDecision: 'deny', permissionDecisionReason: merged.reason }, ...message };
+  }
   if (merged.decision === 'block') return { decision: 'block', reason: merged.reason, ...message };
   if ((hookType === 'PostToolUse' || hookType === 'SessionStart') && merged.additionalContext) {
     return { hookSpecificOutput: { hookEventName: hookType, additionalContext: merged.additionalContext }, ...message };

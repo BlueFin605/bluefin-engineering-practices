@@ -9,6 +9,7 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule). |
 | `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit; it never blocks. |
 | `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
+| `push.requested` | The agent is about to run `git push` (`PreToolUse`); a push to a branch whose PR already merged is denied. |
 
 Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `SessionStart` to `session.started {source, repoDir}`, `Stop` to `task.closing`, and `SubagentStop` to `task.closing {agentId, agentType}` (see Subagents below); project adapters are added with `--adapter <module>`.
 
@@ -52,6 +53,12 @@ The default `pr.changed` handler:
 4. Posts one `gh pr comment` (60 s timeout, not retried): when a check failed it has two sections, deterministic check results then reviewer findings; the reviewer part is grouped by must-fix / should-fix / note (a comment failure is an escalation). A failed check, a must-fix, or an unavailable reviewer blocks (a failure on exactly one checklist item is first confirmed with one more reviewer run; only a second failure blocks, and the result is logged as `confirmation`), and the block reason lists the failed checks and the findings together. `PostToolUse` has no real "block": the `{decision: 'block', reason}` response is shown to the model as feedback.
 
 Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pass skips the reviewer (also when only the check results changed: the stored result is reused and a new comment shows the new check results); after a failure it re-blocks with the stored findings without calling the reviewer. `PostToolUse` has no `stop_hook_active`, so the loop guard counts identical consecutive blocks per PR and diff hash: after 3, the next identical one is allowed with an escalation and a `systemMessage`. The plan reviewer re-blocks an unchanged failed plan the same way (`reviews.json`).
+
+## push.requested
+
+The built-in core adapter raises `push.requested {repoDir, refs}` on a `PreToolUse` Bash call running `git push` (same exclusions as `pr.changed`: not `--delete`, `--dry-run`, tags-only). `refs` are the non-flag arguments: the remote, then refspecs. The entry script is `core/hooks/pre-tool-use.js`.
+
+The default handler (`core/hooks/push-guard.js`) resolves the branches pushed: each refspec's destination (`x`, `HEAD:x` and `src:refs/heads/x` give `x`; tags are skipped), and with no refspec, or a bare `HEAD`, the current branch (`git symbolic-ref --short HEAD` in `repoDir`). For each it runs `gh pr list --head <branch> --state all --json state,number`. If any PR is `OPEN` the push is allowed; otherwise if one is `MERGED` the push is denied with `PR #N for this branch is already merged; start a new branch from the default branch.` (the highest merged number), returned as `hookSpecificOutput.permissionDecision: deny`. No PR or only closed PRs allow. It fails open: a `gh` failure or unreadable output allows the push, logs an escalation (`push guard unavailable: ...`) and shows a `systemMessage`.
 
 ## session.started
 
