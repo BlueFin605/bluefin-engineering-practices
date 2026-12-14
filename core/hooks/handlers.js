@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { createJiraClient } from '../jira/client.js';
 import { getAuthHeader } from '../jira/credential.js';
-import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
+import { reviewWithConfirmation, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { renderContext, selectPieces } from '../loader/index.js';
 import { logFindings } from '../log.js';
 import { MIN_REVIEW_MS, remaining } from './limits.js';
@@ -121,8 +121,8 @@ function planDrafted(ctx) {
   return result;
 }
 
-/** @param {import('../reviewer.js').Finding[]} findings @param {boolean} pass @returns {string} */
-function formatFindings(findings, pass) {
+/** @param {import("../reviewer.js").Finding[]} findings @param {boolean} pass @param {string} [note] @returns {string} */
+function formatFindings(findings, pass, note) {
   const lines = [`Plan review: ${pass ? 'PASS' : 'FAIL'}`];
   for (const severity of ['must-fix', 'should-fix', 'note']) {
     const group = findings.filter((f) => f.severity === severity);
@@ -130,6 +130,7 @@ function formatFindings(findings, pass) {
     lines.push('', `${severity}:`, ...group.map((f) => `- [${f.item}] ${f.message}`));
   }
   if (findings.length === 0) lines.push('', 'No findings.');
+  if (note) lines.push('', note);
   return lines.join('\n');
 }
 
@@ -193,10 +194,17 @@ async function reviewPlanFile(ctx, file) {
   }
   const left = remaining(ctx);
   if (left < MIN_REVIEW_MS) return defer('plan review');
-  const reviewer = ctx.review ?? claudeReview;
-  const result = await reviewer(
+  const result = await reviewWithConfirmation(
     { checklist: readFileSync(CHECKLIST_FILE, 'utf8'), artifacts: [{ name: 'plan.yaml', text: planText }], spec },
-    { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000) },
+    {
+      ...(ctx.review && { review: ctx.review }),
+      timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000),
+      // The confirmation run only happens when the hook deadline still has room for it.
+      rerunOpts: () => {
+        const more = remaining(ctx);
+        return more < MIN_REVIEW_MS ? null : { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, more - 5000) };
+      },
+    },
   );
   if (!result.ok) {
     reviews[file] = { ...synced, hash, pass: false };
@@ -210,9 +218,9 @@ async function reviewPlanFile(ctx, file) {
   const pass = mustFix.length === 0;
   reviews[file] = { ...synced, hash, pass, findings: result.findings };
   saveReviews(ctx, reviews);
-  checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length, mustFixFindings: logFindings(mustFix) });
+  checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length, mustFixFindings: logFindings(mustFix), ...(result.confirmation && { confirmation: result.confirmation }) });
 
-  const text = formatFindings(result.findings, pass);
+  const text = formatFindings(result.findings, pass, result.confirmation?.note);
   const epicKey = plan?.epic?.key;
   if (jira && typeof epicKey === 'string') {
     try {

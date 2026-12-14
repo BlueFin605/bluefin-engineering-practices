@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Measures reviewer run-to-run variance on the fixtures. Spawns real `claude -p` runs and costs money.
-// Usage: node test/reviewer/variance.js [--runs N] [--concurrency C] [--out file.json] [--case name] [--yes-over-budget]
+// Calls plain review() (raw reviewer variance, no confirmation re-run); the 'Would confirm' column
+// counts the runs the blocking policy (reviewWithConfirmation) would have re-run.
+// Usage: node test/reviewer/variance.js [--runs N] [--concurrency C] [--out file.json] [--case name[,name...]] [--yes-over-budget]
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -88,7 +90,8 @@ async function pool(tasks, limit) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const cases = buildCases().filter((c) => !opts.only || c.name === opts.only);
+  const wanted = opts.only?.split(',');
+  const cases = buildCases().filter((c) => !wanted || wanted.includes(c.name));
   if (cases.length === 0) throw new Error(`no case named ${opts.only}`);
   const total = cases.length * opts.runs;
   const projected = total * EST_COST_PER_RUN;
@@ -136,6 +139,7 @@ async function main() {
   const rows = cases.map((c) => ({ name: c.name, stats: aggregate(results[c.name]) }));
   console.log(`\n${formatTable(rows)}\n`);
   for (const { name, stats } of rows) {
+    console.log(`${name}: must-fix checklist items (runs of ${stats.okRuns}): ${stats.mustFixItems.map((x) => `${x.item} (${x.runs})`).join(', ') || 'none'}`);
     for (const x of stats.flipping) console.log(`${name}: [${x.severity}] ${x.item} in ${x.runs}/${stats.okRuns} runs`);
     for (const f of stats.failedRuns) console.log(`${name}: ${f.count} failed run(s): ${f.reason}`);
   }

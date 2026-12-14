@@ -39,11 +39,11 @@ export function truncate(text, max) {
 /**
  * Compact form of a reviewer's must-fix findings for the log: at most {@link FINDINGS_MAX}, each message cut
  * to {@link FINDING_MESSAGE_MAX} characters, so a must-fix finding can be checked afterwards without bloating the line.
- * @param {Array<{item: string, message: string}>} mustFix
- * @returns {Array<{item: string, message: string}>}
+ * @param {Array<{item: string, itemId?: number|null, message: string}>} mustFix
+ * @returns {Array<{item: string, itemId?: number, message: string}>}
  */
 export function logFindings(mustFix) {
-  return mustFix.slice(0, FINDINGS_MAX).map((f) => ({ item: truncate(String(f.item), 80), message: truncate(String(f.message), FINDING_MESSAGE_MAX) }));
+  return mustFix.slice(0, FINDINGS_MAX).map((f) => ({ item: truncate(String(f.item), 80), ...(Number.isInteger(f.itemId) && { itemId: f.itemId }), message: truncate(String(f.message), FINDING_MESSAGE_MAX) }));
 }
 
 /**

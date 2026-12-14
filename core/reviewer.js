@@ -24,9 +24,10 @@ const SCHEMA = {
         properties: {
           severity: { type: 'string', enum: ['must-fix', 'should-fix', 'note'] },
           item: { type: 'string' },
+          itemId: { type: ['integer', 'null'] },
           message: { type: 'string' },
         },
-        required: ['severity', 'item', 'message'],
+        required: ['severity', 'item', 'itemId', 'message'],
       },
     },
   },
@@ -36,10 +37,70 @@ const SCHEMA = {
 /**
  * @typedef {{checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string, kind?: 'plan'|'pull-request', repo?: RepoInfo}} ReviewInput
  * @typedef {{name: string, visibility: 'PUBLIC'|'PRIVATE'|'INTERNAL'|'unknown'}} RepoInfo
- * @typedef {{severity: 'must-fix'|'should-fix'|'note', item: string, message: string}} Finding
+ * @typedef {{severity: 'must-fix'|'should-fix'|'note', item: string, itemId?: number|null, message: string}} Finding
  * @typedef {{ok: true, pass: boolean, findings: Finding[], usage?: object, tokens?: number, costUsd?: number, durationMs?: number}
  *   | {ok: false, reason: string}} ReviewResult
  */
+
+/**
+ * @typedef {{ran: boolean, verdict?: 'pass'|'fail'|'error', firstRunItemIds?: Array<number|null>, note?: string}} Confirmation
+ */
+
+/**
+ * Number of distinct checklist items the must-fix findings were raised against. Findings
+ * with the same integer `itemId` count once; a finding without one counts by itself.
+ * @param {Finding[]} findings
+ * @returns {number}
+ */
+export function distinctMustFixItems(findings) {
+  const ids = new Set();
+  let unnumbered = 0;
+  for (const f of findings) {
+    if (f.severity !== 'must-fix') continue;
+    if (Number.isInteger(f.itemId)) ids.add(f.itemId);
+    else unnumbered += 1;
+  }
+  return ids.size + unnumbered;
+}
+
+/**
+ * The blocking policy, in one place: a review blocks on must-fix findings, but a failure that
+ * rests on exactly one checklist item (the shape most exposed to severity drift) is confirmed
+ * with one more run. The rerun must also fail for the block to stand. A rerun that passes is a
+ * non-blocking pass with a note; a rerun that errors keeps the original failure (fail closed).
+ * Passes and failures on two or more items are never re-run.
+ * @param {ReviewInput} input
+ * @param {{review?: (input: ReviewInput, opts?: any) => Promise<ReviewResult>, rerunOpts?: () => any|null} & Record<string, any>} [opts]
+ *   `review` is injectable for tests; `rerunOpts` supplies the options for the second run, or null to skip it (no time left).
+ * @returns {Promise<ReviewResult & {confirmation?: Confirmation}>}
+ */
+export async function reviewWithConfirmation(input, opts = {}) {
+  const { review: run = review, rerunOpts, ...runOpts } = opts;
+  const first = await run(input, runOpts);
+  if (!first.ok) return first;
+  const mustFix = first.findings.filter((f) => f.severity === 'must-fix');
+  if (mustFix.length === 0 || distinctMustFixItems(first.findings) !== 1) return first;
+  const second = rerunOpts ? rerunOpts() : runOpts;
+  if (second === null) return { ...first, confirmation: { ran: false } };
+  const again = await run(input, second);
+  const firstRunItemIds = [...new Set(mustFix.map((f) => f.itemId ?? null))];
+  const tokens = (first.tokens ?? 0) + (again.ok ? again.tokens ?? 0 : 0);
+  const costUsd = (first.costUsd ?? 0) + (again.ok ? again.costUsd ?? 0 : 0);
+  const total = { ...(tokens > 0 && { tokens }), ...(costUsd > 0 && { costUsd }) };
+  if (!again.ok) return { ...first, ...total, confirmation: { ran: true, verdict: 'error', firstRunItemIds } };
+  if (again.findings.some((f) => f.severity === 'must-fix')) return { ...again, ...total, confirmation: { ran: true, verdict: 'fail', firstRunItemIds } };
+  const label = firstRunItemIds[0] === null ? `"${mustFix[0].item}"` : `item ${firstRunItemIds[0]}`;
+  return {
+    ...again,
+    ...total,
+    confirmation: {
+      ran: true,
+      verdict: 'pass',
+      firstRunItemIds,
+      note: `Not blocking: the first review run raised must-fix on ${label}, and the confirmation run did not.`,
+    },
+  };
+}
 
 /**
  * Locate the claude executable. `CLAUDE_BIN` wins. On Windows the PATH entry is usually an npm
@@ -90,6 +151,7 @@ function checkVerdict(v) {
   if (!v || typeof v !== 'object' || typeof v.pass !== 'boolean' || !Array.isArray(v.findings)) return undefined;
   for (const f of v.findings) {
     if (!f || !['must-fix', 'should-fix', 'note'].includes(f.severity) || typeof f.item !== 'string' || typeof f.message !== 'string') return undefined;
+    if (f.itemId !== undefined && f.itemId !== null && !Number.isInteger(f.itemId)) return undefined;
   }
   return { pass: v.pass, findings: v.findings };
 }
@@ -108,8 +170,8 @@ export function buildPrompt({ checklist, artifacts, spec, kind = 'plan', repo })
   for (const a of artifacts) parts.push(`# Artifact: ${a.name}`, '```', a.text.trim(), '```');
   if (spec) parts.push('# Spec (the plan must implement this)', spec.trim());
   parts.push(kind === 'pull-request'
-    ? 'Review the diff against the checklist. Report each problem as a finding with severity must-fix, should-fix or note and the checklist item it concerns. Set pass to false if there is any must-fix finding.'
-    : 'Review the artifacts against the checklist. Report each problem as a finding with severity must-fix, should-fix or note and the checklist item it concerns. Set pass to false if there is any must-fix finding.');
+    ? 'Review the diff against the checklist. Report each problem as a finding with severity must-fix, should-fix or note and the checklist item it concerns: `item` is a short label and `itemId` is the number of that checklist item as an integer, or null when the finding does not belong to a numbered checklist item. Set pass to false if there is any must-fix finding.'
+    : 'Review the artifacts against the checklist. Report each problem as a finding with severity must-fix, should-fix or note and the checklist item it concerns: `item` is a short label and `itemId` is the number of that checklist item as an integer, or null when the finding does not belong to a numbered checklist item. Set pass to false if there is any must-fix finding.');
   return parts.join('\n\n');
 }
 

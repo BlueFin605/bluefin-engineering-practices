@@ -1,4 +1,5 @@
 // Pure aggregation for the reviewer variance measurement (see variance.js).
+import { distinctMustFixItems } from '../../core/reviewer.js';
 
 /**
  * @typedef {import('../../core/reviewer.js').ReviewResult} ReviewResult
@@ -9,7 +10,8 @@
  *   passCount: number, failCount: number, agreementRate: number|null,
  *   mustFix: Spread|null, findingCount: Spread|null,
  *   tokens: {total: number, mean: number}, cost: {total: number, mean: number},
- *   flipping: FlippingFinding[], mustFixPartial: boolean
+ *   flipping: FlippingFinding[], mustFixPartial: boolean,
+ *   mustFixItems: Array<{item: string, runs: number}>, confirmTriggers: number, itemIdFill: {filled: number, total: number}
  * }} CaseStats
  */
 
@@ -20,6 +22,16 @@
  */
 export function normaliseItem(item) {
   return String(item).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/**
+ * Identity of a finding across runs: the checklist number when the reviewer gave one, else the
+ * normalised label. Numbered and unlabelled findings never collide.
+ * @param {{item: string, itemId?: number|null}} x
+ * @returns {string}
+ */
+export function findingKey(x) {
+  return Number.isInteger(x.itemId) ? `#${x.itemId}` : `~${normaliseItem(x.item)}`;
 }
 
 /**
@@ -50,12 +62,12 @@ export function aggregate(results) {
   const passCount = oks.filter((r) => r.pass).length;
   const failCount = oks.length - passCount;
 
-  // Findings keyed by severity + normalised item, counted at most once per run.
+  // Findings keyed by severity + checklist number (or normalised label), counted at most once per run.
   const seen = new Map();
   for (const r of oks) {
     const inRun = new Map();
     for (const x of r.findings) {
-      const k = `${x.severity}|${normaliseItem(x.item)}`;
+      const k = `${x.severity}|${findingKey(x)}`;
       if (!inRun.has(k)) inRun.set(k, x);
     }
     for (const [k, x] of inRun) {
@@ -66,6 +78,12 @@ export function aggregate(results) {
   }
   const flipping = [...seen.values()].filter((x) => x.runs < oks.length);
 
+  // Must-fix checklist items and how many runs raised each.
+  const mustFixRuns = new Map();
+  for (const r of oks) {
+    for (const k of new Set(r.findings.filter((x) => x.severity === 'must-fix').map(findingKey))) mustFixRuns.set(k, (mustFixRuns.get(k) ?? 0) + 1);
+  }
+  const allFindings = oks.flatMap((r) => r.findings);
   const tokens = sum(results.map((r) => (r.ok && r.tokens) || 0));
   const cost = sum(results.map((r) => (r.ok && r.costUsd) || 0));
   return {
@@ -81,6 +99,10 @@ export function aggregate(results) {
     cost: { total: cost, mean: oks.length ? cost / oks.length : 0 },
     flipping,
     mustFixPartial: flipping.some((x) => x.severity === 'must-fix'),
+    mustFixItems: [...mustFixRuns].map(([k, runs]) => ({ item: k.replace(/^[#~]/, ''), runs })),
+    // Runs the blocking policy would re-run: a failure resting on exactly one distinct must-fix item.
+    confirmTriggers: oks.filter((r) => distinctMustFixItems(r.findings) === 1).length,
+    itemIdFill: { filled: allFindings.filter((x) => Number.isInteger(x.itemId)).length, total: allFindings.length },
   };
 }
 
@@ -93,7 +115,7 @@ const spreadText = (s) => (s ? `${s.min} / ${s.median} / ${s.max}` : 'n/a');
  * @returns {string}
  */
 export function formatTable(rows) {
-  const head = ['Case', 'OK/runs', 'Agreement', 'Pass/Fail', 'Must-fix min/med/max', 'Findings min/med/max', 'Flipping', 'Mean cost'];
+  const head = ['Case', 'OK/runs', 'Agreement', 'Pass/Fail', 'Must-fix min/med/max', 'Findings min/med/max', 'Flipping', 'Would confirm', 'itemId filled', 'Mean cost'];
   const lines = [`| ${head.join(' | ')} |`, `|${head.map(() => ' --- ').join('|')}|`];
   for (const { name, stats: s } of rows) {
     const cells = [
@@ -104,6 +126,8 @@ export function formatTable(rows) {
       spreadText(s.mustFix),
       spreadText(s.findingCount),
       String(s.flipping.length),
+      String(s.confirmTriggers),
+      `${s.itemIdFill.filled}/${s.itemIdFill.total}`,
       `$${s.cost.mean.toFixed(3)}`,
     ];
     lines.push(`| ${cells.join(' | ')} |`);

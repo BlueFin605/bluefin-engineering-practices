@@ -96,3 +96,42 @@ describe('formatTable', () => {
     expect(lines).toHaveLength(4);
   });
 });
+
+describe('itemId matching', () => {
+  const g = (severity, item, itemId) => ({ severity, item, itemId, message: 'm' });
+
+  it('treats the same itemId under different labels as one finding', () => {
+    const s = aggregate([
+      ok(false, [g('must-fix', 'Checklist 3: Human tasks', 3)]),
+      ok(false, [g('must-fix', '3. Human-owner tasks separated', 3)]),
+      ok(false, [g('must-fix', 'Checklist 3 / Task Merge', 3)]),
+    ]);
+    expect(s.flipping).toEqual([]);
+    expect(s.mustFixItems).toEqual([{ item: '3', runs: 3 }]);
+  });
+
+  it('falls back to the normalised label when itemId is missing or null', () => {
+    const s = aggregate([
+      ok(false, [g('must-fix', 'Boundary', null)]),
+      ok(false, [g('must-fix', 'boundary.', undefined)]),
+    ]);
+    expect(s.flipping).toEqual([]);
+  });
+
+  it('flips on a severity change for the same itemId', () => {
+    const s = aggregate([ok(false, [g('must-fix', 'A', 7)]), ok(true, [g('should-fix', 'B', 7)])]);
+    expect(s.flipping.map((x) => [x.severity, x.runs])).toEqual(expect.arrayContaining([['must-fix', 1], ['should-fix', 1]]));
+    expect(s.mustFixPartial).toBe(true);
+  });
+
+  it('reports itemId fill rate and how many runs would trigger a confirmation (exactly one distinct must-fix item)', () => {
+    const s = aggregate([
+      ok(false, [g('must-fix', 'A', 7), g('must-fix', 'A2', 7)]),
+      ok(false, [g('must-fix', 'A', 7), g('must-fix', 'B', 2)]),
+      ok(false, [g('must-fix', 'Boundary', null)]),
+      ok(true, [g('note', 'n', 1)]),
+    ]);
+    expect(s.confirmTriggers).toBe(2);
+    expect(s.itemIdFill).toEqual({ filled: 5, total: 6 });
+  });
+});

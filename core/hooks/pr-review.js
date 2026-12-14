@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runChecks } from '../gates/index.js';
 import { renderContext, selectPieces } from '../loader/index.js';
-import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
+import { reviewWithConfirmation, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { defaultExec } from './core-adapter.js';
 import { logFindings, repoFromSlug, repoOf } from '../log.js';
@@ -311,10 +311,17 @@ async function reviewPr(ctx, seen) {
   let checklist = readFileSync(CHECKLIST_FILE, 'utf8');
   const textual = pieces.filter((p) => !p.check && p.body);
   if (textual.length > 0) checklist += `\n\n# Additional checklist items\n\n${renderContext(textual)}`;
-  const reviewer = ctx.review ?? claudeReview;
-  const result = await reviewer(
+  const result = await reviewWithConfirmation(
     { kind: 'pull-request', repo: repoInfo(gh, seen), checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
-    { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000) },
+    {
+      ...(ctx.review && { review: ctx.review }),
+      timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000),
+      // The confirmation run only happens when the hook deadline still has room for it.
+      rerunOpts: () => {
+        const more = remaining(ctx);
+        return more < MIN_REVIEW_MS ? null : { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, more - 5000) };
+      },
+    },
   );
   if (!result.ok) {
     checks.push({ name: 'pr-review', ok: false, error: result.reason });
@@ -324,8 +331,8 @@ async function reviewPr(ctx, seen) {
 
   const mustFix = result.findings.filter((f) => f.severity === 'must-fix');
   const pass = mustFix.length === 0;
-  checks.push({ name: 'pr-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length, mustFixFindings: logFindings(mustFix) });
-  const text = formatPrFindings(pr, result.findings, pass, note);
+  checks.push({ name: 'pr-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length, mustFixFindings: logFindings(mustFix), ...(result.confirmation && { confirmation: result.confirmation }) });
+  const text = formatPrFindings(pr, result.findings, pass, [note, result.confirmation?.note].filter(Boolean).join('\n') || undefined);
   /** @type {{tokens?: number, costUsd?: number}} */
   const spend = {};
   if (result.tokens) spend.tokens = result.tokens;

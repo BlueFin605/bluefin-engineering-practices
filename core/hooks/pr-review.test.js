@@ -14,6 +14,10 @@ const FAIL = { ok: true, pass: false, findings: [
   { severity: 'must-fix', item: 'secrets', message: 'key in a.js' },
   { severity: 'should-fix', item: 'naming', message: 'rename x' },
 ] };
+const FAIL_TWO = { ok: true, pass: false, findings: [
+  { severity: 'must-fix', item: 'secrets', itemId: 2, message: 'key in a.js' },
+  { severity: 'must-fix', item: 'tests', itemId: 1, message: 'no test' },
+] };
 const FAILING_CHECK = `node -e "process.exit(1)"`;
 
 let root;
@@ -206,7 +210,7 @@ describe('pr.changed handler', () => {
 
   it('re-blocks with the stored findings, no reviewer call and no new comment, when unchanged since a failing review', async () => {
     const gh = mockGh();
-    const rv = reviewer(FAIL);
+    const rv = reviewer(FAIL_TWO);
     await prChanged(gh, rv);
     const again = await prChanged(gh, rv);
     expect(again.decision).toBe('block');
@@ -214,6 +218,28 @@ describe('pr.changed handler', () => {
     expect(again.reason).toContain('unchanged since the last review');
     expect(rv.seen.calls).toBe(1);
     expect(gh.comments).toHaveLength(1);
+  });
+
+  it('confirms a single-item failure with one more run: a passing re-run allows and says so in the comment', async () => {
+    const gh = mockGh();
+    const rv = reviewer(() => (rv.seen.calls === 1 ? FAIL : PASS));
+    const r = await prChanged(gh, rv);
+    expect(r.decision).toBe('allow');
+    expect(rv.seen.calls).toBe(2);
+    expect(r.checks).toContainEqual(expect.objectContaining({ name: 'pr-review', ok: true, confirmation: expect.objectContaining({ ran: true, verdict: 'pass' }) }));
+    expect(gh.comments[0].body).toContain('confirmation run did not');
+  });
+
+  it('blocks when the confirmation run also fails', async () => {
+    const rv = reviewer(FAIL);
+    expect((await prChanged(mockGh(), rv)).decision).toBe('block');
+    expect(rv.seen.calls).toBe(2);
+  });
+
+  it('does not re-run a failure on two distinct items', async () => {
+    const two = reviewer(FAIL_TWO);
+    expect((await prChanged(mockGh(), two)).decision).toBe('block');
+    expect(two.seen.calls).toBe(1);
   });
 
   it('reviews again when the diff changes', async () => {
