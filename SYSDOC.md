@@ -22,10 +22,11 @@ flowchart LR
 | `core/hooks/stop.js`, `post-tool-use.js` | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
 | `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. |
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
-| `core/hooks/core-adapter.js` | Built-in adapter: `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
+| `core/hooks/core-adapter.js` | Built-in adapter: `SessionStart` to `session.started`; `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
 | `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). |
 | `core/hooks/dod.js` | Definition-of-Done gate: change detection, session scoping, per-package cache, branch rule, loop guard. |
 | `core/hooks/agents.js`, `subagent-start.js`, `subagent-stop.js` | Running-subagent registry (`agents.json`) and the `SubagentStart`/`SubagentStop` entry scripts. |
+| `core/hooks/session-start.js`, `session-audit.js` | `SessionStart` entry script and the `session.started` handler: per-repo audit (at most once per 24 h, `repo-audit.json`), never blocks; `auditAdvisory` feeds the `pr.changed` comment. |
 | `core/hooks/session-files.js` | Per-session list of files edited (`session-files.json`): `sessionFiles(ctx)` is what the gate reads. |
 | `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`. |
 | `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff (even when a check failed), post one comment. |
@@ -59,7 +60,7 @@ Loop guards: consecutive identical blocks are counted per concern (Definition of
 
 ## Session files
 
-`runHook` keeps `<state dir>/session-files.json`, keyed by the payload `session_id`. On PostToolUse `Write`/`Edit`/`MultiEdit` it records the absolute `file_path` (with `agent_id`/`agent_type` when the payload has them). At the session's first event it snapshots the dirty paths across the repo and submodules; on Stop, paths dirty now but absent from that snapshot are added as `bash` files (formatters, `git mv`). Sessions expire after 7 days and each keeps at most 2000 files. `sessionFiles(ctx)` returns the paths, `sessionFileEntries(ctx)` adds attribution. Tracking itself never affects a hook decision; the Definition-of-Done gate reads `sessionFiles(ctx)` to scope its checks (see Gates). The snapshot is taken after the first tool ran, so a Bash change made by that very first call is not attributed.
+`runHook` keeps `<state dir>/session-files.json`, keyed by the payload `session_id`. On PostToolUse `Write`/`Edit`/`MultiEdit` it records the absolute `file_path` (with `agent_id`/`agent_type` when the payload has them). At the session's first event (`SessionStart` when that hook is registered, else the first tool call) it snapshots the dirty paths across the repo and submodules; on Stop, paths dirty now but absent from that snapshot are added as `bash` files (formatters, `git mv`). Sessions expire after 7 days and each keeps at most 2000 files. `sessionFiles(ctx)` returns the paths, `sessionFileEntries(ctx)` adds attribution. Tracking itself never affects a hook decision; the Definition-of-Done gate reads `sessionFiles(ctx)` to scope its checks (see Gates). Without a `SessionStart` hook the snapshot is taken after the first tool ran, so a Bash change made by that very first call is not attributed.
 
 ## Subagents
 

@@ -71,6 +71,7 @@ function stdoutOf(response) {
  * Built-in adapter: maps Claude Code hook types to the neutral events every
  * project shares. Project adapters (e.g. plan lifecycle) are loaded alongside via `--adapter`.
  *
+ * - `SessionStart` becomes `session.started {source, repoDir}`.
  * - `Stop` becomes `task.closing`; `SubagentStop` becomes `task.closing {agentId, agentType}` (gate that subagent's files only).
  *   `SubagentStart` maps to nothing (it only registers the running subagent).
  * - `PostToolUse` Bash running `gh pr create`, or `git push` on a branch with an open PR,
@@ -84,6 +85,10 @@ function stdoutOf(response) {
  * @returns {Array<{event: string, data: Record<string, any>}>}
  */
 export function mapEvents(hookType, payload, opts = {}) {
+  if (hookType === 'SessionStart') {
+    const repoDir = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+    return [{ event: 'session.started', data: { repoDir, ...(typeof payload.source === 'string' && { source: payload.source }) } }];
+  }
   if (hookType === 'Stop') {
     return [{ event: 'task.closing', data: { stopHookActive: payload.stop_hook_active === true } }];
   }

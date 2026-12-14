@@ -71,8 +71,8 @@ export function mergeResults(results) {
 export function buildResponse(hookType, merged) {
   const message = merged.systemMessage ? { systemMessage: merged.systemMessage } : {};
   if (merged.decision === 'block') return { decision: 'block', reason: merged.reason, ...message };
-  if (hookType === 'PostToolUse' && merged.additionalContext) {
-    return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: merged.additionalContext }, ...message };
+  if ((hookType === 'PostToolUse' || hookType === 'SessionStart') && merged.additionalContext) {
+    return { hookSpecificOutput: { hookEventName: hookType, additionalContext: merged.additionalContext }, ...message };
   }
   return merged.systemMessage ? message : null;
 }
@@ -112,7 +112,7 @@ async function loadAdapter(a) {
 
 /**
  * Keep the per-session edited-file list current (see session-files.js): record Write/Edit/MultiEdit,
- * snapshot dirty paths at the session's first event, and on Stop attribute what became dirty since.
+ * snapshot dirty paths at the session's first event (SessionStart when registered, else the first tool call), and on Stop attribute what became dirty since.
  * Never throws: a fault here must not affect the hook's decision.
  * Returns the repo scan it made (when it made one), so Stop's Definition-of-Done gate can reuse it.
  * @param {string} hookType
@@ -199,7 +199,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };

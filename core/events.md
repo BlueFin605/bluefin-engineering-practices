@@ -7,9 +7,10 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `plan.drafted` | A work plan has been written or changed and needs its format check, sync and review. |
 | `plan.approved` | A human approved the plan; its tickets can move to `Ready`. |
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule). |
+| `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit; it never blocks. |
 | `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
 
-Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `Stop` to `task.closing`, and `SubagentStop` to `task.closing {agentId, agentType}` (see Subagents below); project adapters are added with `--adapter <module>`.
+Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `SessionStart` to `session.started {source, repoDir}`, `Stop` to `task.closing`, and `SubagentStop` to `task.closing {agentId, agentType}` (see Subagents below); project adapters are added with `--adapter <module>`.
 
 The default `plan.drafted` handler injects the matching pieces (the work-breakdown practice) and records the expected `plan.yaml` (`data.planYamlPath`, else beside `data.planPath`) as pending in `pending-plans.json` in the log's directory (else `<project dir>/.bep`), keyed by absolute path. `task.closing` then blocks while a pending `plan.yaml` is missing or fails `practices/work-breakdown/plan.schema.json`; after 3 consecutive blocks, the next `stop_hook_active` stop is allowed with an escalation, logged and shown to the user as a `systemMessage`.
 
@@ -51,6 +52,15 @@ The default `pr.changed` handler:
 4. Posts one `gh pr comment` (60 s timeout, not retried): when a check failed it has two sections, deterministic check results then reviewer findings; the reviewer part is grouped by must-fix / should-fix / note (a comment failure is an escalation). A failed check, a must-fix, or an unavailable reviewer blocks, and the block reason lists the failed checks and the findings together. `PostToolUse` has no real "block": the `{decision: 'block', reason}` response is shown to the model as feedback.
 
 Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pass skips the reviewer (also when only the check results changed: the stored result is reused and a new comment shows the new check results); after a failure it re-blocks with the stored findings without calling the reviewer. `PostToolUse` has no `stop_hook_active`, so the loop guard counts identical consecutive blocks per PR and diff hash: after 3, the next identical one is allowed with an escalation and a `systemMessage`. The plan reviewer re-blocks an unchanged failed plan the same way (`reviews.json`).
+
+## session.started
+
+`SessionStart` maps to `session.started {source, repoDir}` (`source` is Claude Code's `startup`, `resume`, `clear` or `compact`). Two things happen on it:
+
+- The session-files dirty baseline is taken here (see SYSDOC), so a Bash edit made by the session's first tool call is attributed. Without a `SessionStart` hook the baseline is still taken lazily at the first tool call, as before.
+- Pieces with `events: [session.started]` and a `check` run as a repository audit, in the project repo and each initialised submodule whose `origin` is on GitHub (a repo-wide piece runs once per repo, in the repo root). Each repo is audited at most once per 24 hours; the result, pass or fail, is cached in `repo-audit.json` (state dir). The event never blocks. A failure comes back as `additionalContext` telling the model to tell the human, and is repeated at later session starts until the cached result expires and the check passes. A check that cannot start counts as a failure; a check cut short by the deadline is not cached and runs next time. Text-only pieces are ignored.
+
+On `pr.changed`, the last audit result for the PR's repo is appended to the PR comment as an advisory section (`Repository settings audit`). It is informational and never changes the verdict. Repository settings are not a property of a diff, so they belong here and not on `pr.changed`.
 
 ## Subagents
 

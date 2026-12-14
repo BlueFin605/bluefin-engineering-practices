@@ -1,0 +1,158 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AUDIT_TTL_MS, auditAdvisory } from './session-audit.js';
+import { mapEvents } from './core-adapter.js';
+import { hasBaseline } from './session-files.js';
+import { runHook } from './run.js';
+
+vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
+
+let base;
+let work;
+let state;
+const git = (args, cwd = work) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', windowsHide: true, stdio: 'pipe' });
+const write = (file, text, cwd = base) => {
+  mkdirSync(join(cwd, file, '..'), { recursive: true });
+  writeFileSync(join(cwd, file), text);
+};
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), 'bep-audit-')).replace(/\\/g, '/');
+  work = `${base}/work`;
+  state = `${base}/.bep`;
+  // The audit check appends a line to a counter file, then fails when FAIL exists in the repo root.
+  write('audit.js', `const fs=require('fs');fs.appendFileSync('${base}/runs.txt',process.cwd()+'\\n');if(fs.existsSync('FAIL')){console.error('no CODEOWNERS');process.exit(1);}\n`);
+  write('pack/audit.md', `---\nid: repo-protection\nevents: [session.started]\ncheck: node ${base}/audit.js\n---\nAudit.\n`);
+  write('pack/other.md', '---\nid: other\nevents: [session.started]\n---\nText only.\n');
+  mkdirSync(work);
+  git(['init', '-q', '-b', 'feature/x'], work);
+  git(['config', 'user.email', 't@example.com']);
+  git(['config', 'user.name', 'T']);
+  git(['remote', 'add', 'origin', 'https://github.com/acme/widgets.git']);
+  write('a.txt', 'x\n', work);
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'seed']);
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+const config = (extra = {}) => ({ packs: [`${base}/pack`], log: `${state}/events.jsonl`, projectDir: work, deadlineMs: 60000, ...extra });
+const start = (extra = {}, payload = {}) => runHook('SessionStart', { session_id: 's1', cwd: work, source: 'startup', ...payload }, config(extra));
+const runs = () => (existsSync(`${base}/runs.txt`) ? readFileSync(`${base}/runs.txt`, 'utf8').trim().split('\n').length : 0);
+const ageAudit = (ms) => {
+  const f = `${state}/repo-audit.json`;
+  const j = JSON.parse(readFileSync(f, 'utf8'));
+  for (const r of Object.values(j.repos)) r.at -= ms;
+  writeFileSync(f, JSON.stringify(j));
+};
+
+describe('SessionStart mapping', () => {
+  it('maps SessionStart to session.started with the source and cwd', () => {
+    expect(mapEvents('SessionStart', { cwd: '/w', source: 'resume' })).toEqual([{ event: 'session.started', data: { source: 'resume', repoDir: '/w' } }]);
+  });
+  it('tolerates a payload with no source', () => {
+    expect(mapEvents('SessionStart', { cwd: '/w' })[0].data.source).toBeUndefined();
+  });
+});
+
+describe('session.started audit', () => {
+  it('runs the check, allows, and tells the model about a failure through additionalContext', async () => {
+    write('FAIL', '1', work);
+    const out = (await start()).output;
+    expect(out.decision).toBeUndefined();
+    expect(out.hookSpecificOutput.hookEventName).toBe('SessionStart');
+    expect(out.hookSpecificOutput.additionalContext).toContain('repo-protection');
+    expect(out.hookSpecificOutput.additionalContext).toContain('no CODEOWNERS');
+    expect(out.hookSpecificOutput.additionalContext).toContain('tell the human');
+    expect(runs()).toBe(1);
+  });
+
+  it('says nothing when the audit passes, and logs an allow', async () => {
+    const r = await start();
+    expect(r.output).toBeNull();
+    expect(runs()).toBe(1);
+    const lines = readFileSync(`${state}/events.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines[0]).toMatchObject({ event: 'session.started', decision: 'allow' });
+  });
+
+  it('runs at most once per repo per 24 hours, and again after that', async () => {
+    await start();
+    await start({}, { session_id: 's2' });
+    expect(runs()).toBe(1);
+    ageAudit(AUDIT_TTL_MS + 1000);
+    await start({}, { session_id: 's3' });
+    expect(runs()).toBe(2);
+  });
+
+  it('repeats a cached failure within the window without re-running the check', async () => {
+    write('FAIL', '1', work);
+    await start();
+    const again = (await start({}, { session_id: 's2' })).output;
+    expect(runs()).toBe(1);
+    expect(again.hookSpecificOutput.additionalContext).toContain('no CODEOWNERS');
+  });
+
+  it('skips a repo whose origin is not on GitHub', async () => {
+    git(['remote', 'set-url', 'origin', 'https://example.org/acme/widgets.git']);
+    const r = await start();
+    expect(r.output).toBeNull();
+    expect(runs()).toBe(0);
+  });
+
+  it('audits an initialised submodule that has a GitHub origin, not only the top repo', async () => {
+    const sub = `${base}/subsrc`;
+    mkdirSync(sub);
+    git(['init', '-q', '-b', 'main'], sub);
+    git(['config', 'user.email', 't@example.com'], sub);
+    git(['config', 'user.name', 'T'], sub);
+    write('s.txt', 'x\n', sub);
+    git(['add', '.'], sub);
+    git(['commit', '-q', '-m', 'seed'], sub);
+    git(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'mod']);
+    git(['remote', 'set-url', 'origin', 'https://github.com/acme/mod.git'], `${work}/mod`);
+    git(['commit', '-q', '-m', 'sub']);
+    await start();
+    expect(runs()).toBe(2);
+  });
+
+  it('fails open when the check cannot run at all', async () => {
+    write('pack/audit.md', '---\nid: repo-protection\nevents: [session.started]\ncheck: node does-not-exist.js\n---\nAudit.\n');
+    const r = await start();
+    expect(r.exitCode).toBe(0);
+    expect(r.output.decision).toBeUndefined();
+    expect(r.output.hookSpecificOutput.additionalContext).toContain('repo-protection');
+  });
+
+  it('takes the session-files baseline at SessionStart', async () => {
+    await start();
+    expect(hasBaseline({ cwd: work, projectDir: work, stateDir: state, payload: { session_id: 's1' } })).toBe(true);
+  });
+
+  it('does not block or write audit state when no piece carries a check', async () => {
+    rmSync(`${base}/pack/audit.md`);
+    const r = await start();
+    expect(r.output).toBeNull();
+    expect(existsSync(`${state}/repo-audit.json`)).toBe(false);
+  });
+});
+
+describe('auditAdvisory', () => {
+  it('is empty with no audit record', () => {
+    expect(auditAdvisory({ stateDir: state, cwd: work }, work)).toBe('');
+  });
+
+  it('reports the last audit result, failing or passing', async () => {
+    write('FAIL', '1', work);
+    await start();
+    const failing = auditAdvisory({ stateDir: state, cwd: work }, work);
+    expect(failing).toContain('Repository settings audit');
+    expect(failing).toContain('advisory');
+    expect(failing).toContain('no CODEOWNERS');
+    rmSync(`${work}/FAIL`);
+    ageAudit(AUDIT_TTL_MS + 1000);
+    await start({}, { session_id: 's2' });
+    expect(auditAdvisory({ stateDir: state, cwd: work }, work)).toContain('passed');
+  });
+});

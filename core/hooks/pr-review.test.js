@@ -358,3 +358,22 @@ describe('pr.changed through runHook', () => {
     expect(out.output).toBeNull();
   });
 });
+
+describe('pr.changed repo audit advisory', () => {
+  it('adds the last session audit result to the PR comment without blocking', async () => {
+    const { writeFileSync: wf, mkdirSync: mk } = await import('node:fs');
+    mk(state, { recursive: true });
+    wf(join(state, 'repo-audit.json'), JSON.stringify({ repos: { [root]: { at: Date.now(), ok: false, failures: [{ pieceId: 'repo-protection', output: 'no CODEOWNERS' }] } } }));
+    const gh = mockGh();
+    const r = await prChanged(gh, reviewer(PASS));
+    expect(r.decision).toBe('allow');
+    expect(gh.comments[0].body).toContain('Repository settings audit');
+    expect(gh.comments[0].body).toContain('no CODEOWNERS');
+  });
+
+  it('leaves the comment alone when there is no audit record', async () => {
+    const gh = mockGh();
+    await prChanged(gh, reviewer(PASS));
+    expect(gh.comments[0].body).not.toContain('Repository settings audit');
+  });
+});

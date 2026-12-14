@@ -11,6 +11,7 @@ import { defaultExec } from './core-adapter.js';
 import { defaultGit, runDod } from './dod.js';
 import { DEFAULT_CHECK_TIMEOUT_MS, MIN_REVIEW_MS, remaining } from './limits.js';
 import { execWithRetry } from './retry.js';
+import { auditAdvisory } from './session-audit.js';
 
 // pr.changed: re-run the Definition-of-Done checks for the PR's files, run the pr.changed pieces
 // that carry a check, then have the reviewer read the PR diff against the code-review checklist
@@ -205,12 +206,21 @@ export async function prChanged(ctx) {
     : reviewText);
   /** Loop-guard signature: identical only when the diff and the failing checks are identical. @param {string} base */
   const sig = (base) => (checksFailed ? `${base}:checks:${checkSig}` : base);
+  // The last session-start repo audit rides along as advisory text; it never changes the verdict.
+  let advisory = '';
+  try {
+    const top = resolve((ctx.git ?? defaultGit)(['rev-parse', '--show-toplevel'], repoDir).trim());
+    const text = auditAdvisory(ctx, top);
+    if (text) advisory = `\n\n${text}`;
+  } catch {
+    // No repo root, no advisory.
+  }
   /** Post the one comment; a failure is an escalation, never a block. @param {string} text */
   const post = (text) => {
     const dir = mkdtempSync(join(tmpdir(), 'bep-pr-'));
     try {
       const file = join(dir, 'comment.md');
-      writeFileSync(file, text + '\n');
+      writeFileSync(file, text + advisory + '\n');
       gh(['pr', 'comment', String(pr), '--body-file', file], COMMENT_TIMEOUT_MS);
       return true;
     } catch (err) {

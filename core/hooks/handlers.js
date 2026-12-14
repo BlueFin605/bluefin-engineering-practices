@@ -12,6 +12,7 @@ import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js'
 import { runDod } from './dod.js';
 import { planApproved } from './plan-approved.js';
 import { prChanged } from './pr-review.js';
+import { sessionStarted } from './session-audit.js';
 import { syncPlan, toAdf } from '../../practices/work-breakdown/jira-sync.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
 // practice-supplied check once more than one practice needs a Stop-time format check.
@@ -352,6 +353,7 @@ export const defaultHandlers = {
   'plan.approved': planApproved,
   'task.closing': taskClosing,
   'pr.changed': prChanged,
+  'session.started': sessionStarted,
 };
 
 /**
