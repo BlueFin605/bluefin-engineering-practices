@@ -61,11 +61,28 @@ describe('shellCommands program normalisation', () => {
       expect(c.args).toEqual(['origin', 'master']);
     }
   });
-  it('reports hidden command text from substitutions, eval and variables', () => {
-    expect(parseShell('echo $(gh pr merge 5)', CWD).hidden).toEqual(['gh pr merge 5']);
+  it('reports the text of eval and Invoke-Expression as hidden', () => {
     expect(parseShell('eval "gh pr merge 5"', CWD).hidden).toEqual(['gh pr merge 5']);
     expect(parseShell('iex "gh pr merge 5"', CWD, { dialect: 'powershell' }).hidden).toEqual(['gh pr merge 5']);
     expect(parseShell('Invoke-Expression "gh pr merge 5"', CWD, { dialect: 'powershell' }).hidden).toEqual(['gh pr merge 5']);
     expect(parseShell('git status', CWD).hidden).toEqual([]);
+  });
+  it('parses the commands inside substitutions instead of hiding them', () => {
+    const p = parseShell('cd sub && echo $(gh pr merge 5) `git status`', CWD);
+    expect(p.hidden).toEqual([]);
+    expect(p.commands.map((c) => [c.program, c.dir])).toEqual([['gh', resolve(CWD, 'sub')], ['git', resolve(CWD, 'sub')], ['echo', resolve(CWD, 'sub')]]);
+    expect(parseShell('(gh pr view 5).state', CWD, { dialect: 'powershell' }).commands.map((c) => [c.program, ...c.args])).toEqual([['gh', 'pr', 'view', '5']]);
+  });
+  it('reports programs worked out at run time as computed', () => {
+    expect(parseShell('g=git; $g push origin master', CWD).computed).toEqual(['$g push origin master']);
+    expect(parseShell('"$G" pr merge 5', CWD).computed).toEqual(['$G pr merge 5']);
+    expect(parseShell('& $g push', CWD, { dialect: 'powershell' }).computed).toEqual(['$g push']);
+    expect(parseShell('$x.Count; $y = 1', CWD, { dialect: 'powershell' }).computed).toEqual([]);
+    expect(parseShell('echo $HOME', CWD).computed).toEqual([]);
+  });
+  it('sees through watch and find -exec', () => {
+    expect(programs('watch -n 2 gh pr merge 5')).toContainEqual(['gh', 'pr', 'merge', '5']);
+    expect(programs('find . -name x -exec gh pr merge {} ; -print')).toContainEqual(['gh', 'pr', 'merge', '{}']);
+    expect(programs('find . -execdir git push origin x +')).toContainEqual(['git', 'push', 'origin', 'x']);
   });
 });

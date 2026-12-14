@@ -127,7 +127,7 @@ describe('human-only bypasses (BEP-110)', () => {
     expect(denied(await run(command))).toBe(true);
   });
   it('says to run a hidden command unwrapped', async () => {
-    expect(reasonOf(await run('echo $(gh pr merge 5)'))).toMatch(/run it unwrapped so the guard can check it/);
+    expect(reasonOf(await run('eval "gh pr merge 5"'))).toMatch(/run it unwrapped so the guard can check it/);
   });
   it.each([
     'gh api repos/o/r/pulls/5',
@@ -160,5 +160,153 @@ describe('human-only bypasses (BEP-110)', () => {
     expect(denied(r)).toBe(true);
     expect(reasonOf(r)).toMatch(/could not check/);
     expect((await run(wrap(wrap('gh pr view 5')))).output).toBeNull();
+  });
+});
+
+describe('shell parser round 2 (BEP-114)', () => {
+  const git = (args) => {
+    if (args[0] === 'symbolic-ref') return 'feature/x\n';
+    if (args[0] === 'for-each-ref') return 'feature/x\n';
+    return '';
+  };
+  const guard = (command, tool = 'Bash', config = {}) =>
+    runHook('PreToolUse', { ...pre(command), tool_name: tool }, { log: undefined, projectDir: CWD, sleep: () => {}, git, exec: () => '[]', ...config });
+  const ps = (command, config) => guard(command, 'PowerShell', config);
+  const pushes = (command, tool = 'Bash') => mapEvents('PreToolUse', { ...pre(command), tool_name: tool }, { exec: () => '[]' }).filter((e) => e.event === 'push.requested');
+  const heredoc = (body) => `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`;
+
+  describe('here-documents inside a substitution', () => {
+    it('allows a heredoc commit with an apostrophe, then a feature push, and raises push.requested for it', async () => {
+      const command = `${heredoc("Don't push yet")} && git push -u origin feature/x`;
+      expect((await guard(command)).output).toBeNull();
+      expect(pushes(command).map((e) => e.data.refs)).toEqual([['origin', 'feature/x']]);
+    });
+    it('allows parentheses and quotes in the body', async () => {
+      expect((await guard(`${heredoc("Don't break (things) \"or\" `this`")} && git push -u origin feature/x`)).output).toBeNull();
+    });
+    it.each(['<<-EOF', '<<EOF', '<<"EOF"'])('skips a %s body', async (op) => {
+      const command = `git commit -m "$(cat ${op}\nDon't (stop)\nEOF\n)" && git push origin feature/x`;
+      expect((await guard(command)).output).toBeNull();
+      expect(pushes(command)).toHaveLength(1);
+    });
+    it('denies a push to master after it', async () => {
+      expect(denied(await guard(`${heredoc("Don't push yet")} && git push origin master`))).toBe(true);
+    });
+    it('denies a configured human-only command after it', async () => {
+      expect(denied(await guard(`${heredoc("Don't stop")} && npm run deploy`, 'Bash', { humanOnlyCommands: ['npm run deploy'] }))).toBe(true);
+    });
+  });
+
+  describe('PowerShell here-strings', () => {
+    it.each([`@'\nDon't push\n'@`, `@"\nDon't (push)\n"@`])('denies a push to master after %s', async (s) => {
+      expect(denied(await ps(`git commit -m ${s}; git push origin master`))).toBe(true);
+    });
+    it('allows a feature push after a here-string, and raises push.requested for it', async () => {
+      const command = `git commit -m @'\nDon't push\n'@; git push origin feature/x`;
+      expect((await ps(command)).output).toBeNull();
+      expect(pushes(command, 'PowerShell').map((e) => e.data.refs)).toEqual([['origin', 'feature/x']]);
+    });
+    it('denies a human-only command after a here-string', async () => {
+      expect(denied(await ps(`gh pr create --title t --body @'\nit's done (mostly)\n'@; gh pr merge 5`))).toBe(true);
+    });
+    it('does not end a here-string at a quote-at that is not at the start of a line', async () => {
+      expect(denied(await ps(`git commit -m @'\nsay '@ here\n'@; gh pr merge 5`))).toBe(true);
+    });
+    it('checks substitutions inside a double-quoted here-string', async () => {
+      expect(denied(await ps(`git commit -m @"\n$(gh pr merge 5)\n"@`))).toBe(true);
+    });
+  });
+
+  describe('programs worked out at run time', () => {
+    it.each([
+      ['Bash', 'g=git; $g push origin master'],
+      ['Bash', 'G=gh; "$G" pr merge 5'],
+      ['Bash', 'x=ls; $x'],
+      ['Bash', '$(echo gh) pr merge 5'],
+      ['Bash', '`echo gh` pr merge 5'],
+      ['Bash', '${G} pr view 5'],
+      ['PowerShell', "$g='git'; & $g push origin master"],
+      ['PowerShell', "$g='gh'; & $g pr view 5"],
+      ['PowerShell', '& (Get-Command gh) pr merge 5'],
+      ['PowerShell', '. $script'],
+    ])('denies %s: %s', async (tool, command) => {
+      const r = await guard(command, tool);
+      expect(denied(r)).toBe(true);
+      expect(reasonOf(r)).toMatch(/run it unwrapped so the guard can check it/);
+    });
+    it.each([
+      ['Bash', 'echo $HOME && ls "$PWD"'],
+      ['Bash', 'for f in *.js; do echo $f; done'],
+      ['PowerShell', '$b = git branch --show-current; echo $b'],
+      ['PowerShell', '$env:FOO = "1"; npm test'],
+      ['PowerShell', "Get-ChildItem | Where-Object { $_.Name -like '*push*' }"],
+    ])('allows %s: %s', async (tool, command) => {
+      expect((await guard(command, tool)).output).toBeNull();
+    });
+    it('checks the command on the right of a PowerShell assignment', async () => {
+      expect(denied(await ps('$r = gh pr merge 5'))).toBe(true);
+    });
+  });
+
+  describe('commands inside substitutions are parsed and checked', () => {
+    it.each([
+      ['Bash', 'PR=$(gh pr view --json number -q .number); echo $PR'],
+      ['Bash', "gh run watch $(gh run list -L1 --json databaseId -q '.[0].databaseId')"],
+      ['Bash', 'gh pr checks $(gh pr view --json number -q .number) --watch'],
+      ['Bash', 'echo "$(git log --oneline -5)" | grep push'],
+      ['Bash', 'echo `gh pr view 5`'],
+      ['PowerShell', '(gh pr view 5 --json state | ConvertFrom-Json).state'],
+      ['PowerShell', '$s = (gh pr view 5 --json state | ConvertFrom-Json).state'],
+    ])('allows %s: %s', async (tool, command) => {
+      expect((await guard(command, tool)).output).toBeNull();
+    });
+    it.each([
+      ['Bash', 'x=$(gh pr merge 5)'],
+      ['Bash', 'echo "$(gh pr merge 5)"'],
+      ['Bash', 'echo `gh pr merge 5`'],
+      ['Bash', 'echo $(echo $(gh pr merge 5))'],
+      ['Bash', 'echo $(npm run deploy)'],
+      ['PowerShell', '(gh pr merge 5)'],
+      ['PowerShell', 'echo "$(gh pr merge 5)"'],
+    ])('denies %s: %s', async (tool, command) => {
+      const r = await guard(command, tool, { humanOnlyCommands: ['npm run deploy'] });
+      expect(denied(r)).toBe(true);
+      expect(reasonOf(r)).toMatch(/human-only action/);
+    });
+    it('applies the push guard to a push inside a substitution', async () => {
+      expect(denied(await guard('echo $(git push origin master)'))).toBe(true);
+      expect(pushes('x=$(git push origin feature/x)').map((e) => e.data.refs)).toEqual([['origin', 'feature/x']]);
+    });
+    it('still asks for a literal branch when the push target is computed', async () => {
+      expect(reasonOf(await guard('git push origin $(git branch --show-current)'))).toMatch(/name the branch literally/);
+    });
+    it('denies a substitution nested too deep to parse', async () => {
+      let deep = 'gh pr view 5';
+      for (let i = 0; i < 10; i += 1) deep = `echo $(${deep})`;
+      const r = await guard(deep);
+      expect(denied(r)).toBe(true);
+      expect(reasonOf(r)).toMatch(/could not check/);
+    });
+    it('checks substitutions in an unquoted here-document body, not in a quoted one', async () => {
+      expect(denied(await guard('cat <<EOF\n$(gh pr merge 5)\nEOF'))).toBe(true);
+      expect((await guard("cat <<'EOF'\n$(gh pr merge 5)\nEOF")).output).toBeNull();
+    });
+  });
+
+  describe('wrappers', () => {
+    it.each([
+      'watch gh pr merge 5',
+      'watch -n 2 gh pr merge 5',
+      'watch -d -n 2 "gh pr merge 5"',
+      'watch --interval=2 gh pr merge 5',
+      'find . -exec gh pr merge 5 \\;',
+      "find . -name x -execdir gh pr merge {} ';'",
+      'find . -exec echo {} + -exec gh pr merge 5 \\;',
+    ])('denies %s', async (command) => {
+      expect(denied(await guard(command))).toBe(true);
+    });
+    it.each(['watch -n 5 gh pr checks', 'find . -name "*.js" -exec grep -l push {} +', 'find . -type f'])('allows %s', async (command) => {
+      expect((await guard(command)).output).toBeNull();
+    });
   });
 });

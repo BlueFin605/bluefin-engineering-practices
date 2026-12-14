@@ -88,8 +88,9 @@ function stdoutOf(response) {
  *   `SubagentStart` maps to nothing (it only registers the running subagent).
  * Bash and PowerShell tool calls are handled alike, each parsed in its own shell dialect.
  * - `PreToolUse` running `git push` (same exclusions) becomes `push.requested {repoDir, refs, deleting?, all?, mirror?}`; its handler may deny.
- * - `PreToolUse` becomes `action.requested {commands: [{tokens}], hidden?, parseError?}` (every parsed command, program first;
- *   `hidden` is text that runs but could not be parsed, such as `$( … )`; `parseError` when the line could not be parsed at all),
+ * - `PreToolUse` becomes `action.requested {commands: [{tokens}], hidden?, computed?, parseError?}` (every parsed command, program
+ *   first, including those inside substitutions; `hidden` is text that runs but could not be parsed, such as `eval` arguments;
+ *   `computed` is a command whose program is a variable; `parseError` when the line could not be parsed at all),
  *   which the human-only check may deny.
  * - `PostToolUse` Bash running `gh pr create`, or `git push` on a branch with an open PR,
  *   becomes `pr.changed {repoDir, pr, url}`. Never throws. Transient `gh` failures are retried; a branch with no PR emits
@@ -141,7 +142,9 @@ export function mapEvents(hookType, payload, opts = {}) {
     const commands = parsed.commands
       .filter((c) => c.program)
       .map((c) => ({ tokens: [c.program, ...(c.sub === undefined ? [] : [c.sub]), ...c.args] }));
-    if (commands.length > 0 || parsed.hidden.length > 0) requested.push({ event: 'action.requested', data: { commands, ...(parsed.hidden.length > 0 && { hidden: parsed.hidden }) } });
+    if (commands.length > 0 || parsed.hidden.length > 0 || parsed.computed.length > 0) {
+      requested.push({ event: 'action.requested', data: { commands, ...(parsed.hidden.length > 0 && { hidden: parsed.hidden }), ...(parsed.computed.length > 0 && { computed: parsed.computed }) } });
+    }
   }
   if (!/\b(gh|git)\b/i.test(command)) return requested;
   const exec = opts.exec ?? defaultExec;

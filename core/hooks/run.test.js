@@ -121,6 +121,21 @@ describe('runHook', () => {
     }
   });
 
+  it('does not log an allowed action.requested that ran no checks, but logs a denied one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-action-'));
+    try {
+      const log = join(dir, 'log.jsonl');
+      const pre = (command) => ({ cwd: dir, tool_name: 'Bash', tool_input: { command } });
+      await runHook('PreToolUse', pre('ls'), { log, projectDir: dir });
+      expect(existsSync(log)).toBe(false);
+      await runHook('PreToolUse', pre('gh pr merge 5'), { log, projectDir: dir });
+      const lines = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(lines.map((l) => [l.event, l.decision])).toEqual([['action.requested', 'block']]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('logs contextChars for an event that injects context, and omits it otherwise', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bep-run-ctx-'));
     try {

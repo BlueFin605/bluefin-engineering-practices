@@ -25,6 +25,7 @@ describe('tokenize (bash)', () => {
   it('skips here-document bodies', () => {
     expect(tokenize("cat <<'EOF' > f\ngh pr merge 5\nEOF\nls")).toEqual([['cat'], ['ls']]);
     expect(tokenize('cat <<-X\n\tgh pr merge 5\n\tX\ngh pr merge 6')).toEqual([['cat'], ['gh', 'pr', 'merge', '6']]);
+    expect(tokenize('cat <<\\EOF\nx\nEOF\ngh pr merge 6')).toEqual([['cat'], ['gh', 'pr', 'merge', '6']]);
   });
   it('skips comments', () => {
     expect(tokenize('ls # gh pr merge 5; x')).toEqual([['ls']]);
@@ -37,14 +38,22 @@ describe('tokenize (bash)', () => {
     tokenize("echo '$(gh pr merge 5)'", { hidden: none });
     expect(none).toEqual([]);
   });
+  it('finds the end of a substitution past here-document bodies, quotes and nested parentheses', () => {
+    const hidden = [];
+    const segs = tokenize("git commit -m \"$(cat <<'EOF'\nDon't (stop) \"x\"\nEOF\n)\" && git push origin x", { hidden });
+    expect(segs.at(-1)).toEqual(['git', 'push', 'origin', 'x']);
+    expect(hidden).toEqual(["cat <<'EOF'\nDon't (stop) \"x\"\nEOF"]);
+    const nested = [];
+    expect(tokenize('echo $(echo ")" $(echo \')\') # )\n) ; ls', { hidden: nested }).at(-1)).toEqual(['ls']);
+  });
 });
 
 describe('tokenize (powershell)', () => {
   const ps = (c) => tokenize(c, { dialect: 'powershell' });
-  it('splits on ; | && and newline, and drops the call operator', () => {
+  it('splits on ; | && and newline', () => {
     expect(ps('echo hi; gh pr merge 5')).toEqual([['echo', 'hi'], ['gh', 'pr', 'merge', '5']]);
     expect(ps('echo hi\ngh pr merge 5')).toEqual([['echo', 'hi'], ['gh', 'pr', 'merge', '5']]);
-    expect(ps('& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 5')).toEqual([['C:\\Program Files\\GitHub CLI\\gh.exe', 'pr', 'merge', '5']]);
+    expect(ps('& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 5')).toEqual([['&', 'C:\\Program Files\\GitHub CLI\\gh.exe', 'pr', 'merge', '5']]);
   });
   it('treats backtick as the escape character and backtick-newline as continuation', () => {
     expect(ps('gh pr `\nmerge 5')).toEqual([['gh', 'pr', 'merge', '5']]);
@@ -55,5 +64,12 @@ describe('tokenize (powershell)', () => {
   });
   it('drops redirections such as 2>&1', () => {
     expect(ps('git push origin x 2>&1')).toEqual([['git', 'push', 'origin', 'x']]);
+  });
+  it('reads a here-string as one literal token, ending only at a quote-at line start', () => {
+    expect(ps("git commit -m @'\nDon't (push)\nsay '@ x\n'@; git push origin x")).toEqual([['git', 'commit', '-m', "Don't (push)\nsay '@ x"], ['git', 'push', 'origin', 'x']]);
+    expect(ps('echo @"\r\na "b"\r\n"@ | ls')).toEqual([['echo', 'a "b"'], ['ls']]);
+  });
+  it('keeps the call operator as its own token', () => {
+    expect(ps('& $g push')).toEqual([['&', '$g', 'push']]);
   });
 });

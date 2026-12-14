@@ -21,7 +21,7 @@ const MAX_DEPTH = 8;
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const POWERSHELLS = new Set(['pwsh', 'powershell']);
 /** Words that run the rest of the segment as a command: shell keywords and plain wrappers. */
-const PREFIX_WORDS = new Set(['!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'exec', 'nohup', 'command', 'builtin', 'nice', 'xargs', 'timeout', 'sudo', 'env']);
+const PREFIX_WORDS = new Set(['!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'exec', 'nohup', 'command', 'builtin', 'nice', 'xargs', 'timeout', 'sudo', 'env', 'watch']);
 /** Options of a wrapper that take the next word as their value. */
 const WRAPPER_VALUES = /** @type {Record<string, Set<string>>} */ ({
   sudo: new Set(['-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U', '-T', '-R', '--user', '--group', '--host', '--prompt', '--close-from', '--chdir', '--role', '--type', '--other-user', '--command-timeout', '--chroot']),
@@ -30,7 +30,14 @@ const WRAPPER_VALUES = /** @type {Record<string, Set<string>>} */ ({
   xargs: new Set(['-I', '-L', '-n', '-P', '-d', '-E', '-s', '-a', '--max-args', '--max-lines', '--max-procs', '--delimiter', '--arg-file', '--max-chars']),
   timeout: new Set(['-s', '-k', '--signal', '--kill-after']),
   exec: new Set(['-a']),
+  watch: new Set(['-n', '--interval', '-q', '--equexit']),
 });
+/** `find` actions that run a command, which ends at a `;` or `+` word. */
+const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir']);
+/** A PowerShell variable assignment word, with or without its value attached (`$x=`, `$env:X+=1`). */
+const PS_ASSIGN = /^\$[\w:]+(?:[-+*/%]|\?\?)?=(.*)$/s;
+/** A PowerShell assignment operator standing alone. */
+const PS_ASSIGN_OP = /^(?:[-+*/%]|\?\?)?=$/;
 /** Commands that run text they are given, which this parser cannot split: their arguments are reported as hidden. */
 const EVALUATORS = new Set(['eval', 'iex', 'invoke-expression', 'start-process', 'saps', 'start']);
 const CD = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl', 'push-location']);
@@ -52,20 +59,24 @@ export function programName(token, ps = false) {
 }
 
 /**
- * Strip what runs the real command without being it: `NAME=val` assignments, shell keywords, `command`,
- * `env` (and its `NAME=val`s), `sudo`, `time`, `exec`, `nohup`, `nice`, `timeout`, `xargs` (with their
- * options), and leading `(` / `{` / PowerShell `.`; and find the script of `bash -c`, `pwsh -Command` and
- * `cmd /c`.
+ * Strip what runs the real command without being it: `NAME=val` assignments (PowerShell `$x =`), shell
+ * keywords, `command`, `env` (and its `NAME=val`s), `sudo`, `time`, `exec`, `nohup`, `nice`, `timeout`,
+ * `xargs`, `watch` (with their options), and a leading `{` or PowerShell `&` / `.` call operator; find the
+ * script of `bash -c`, `pwsh -Command`, `cmd /c` and `watch`, and the commands `find -exec` runs.
+ * A program worked out at run time (`$g`, `"$G"`, `` `x` ``, PowerShell `& $g` or `& (…)`) is returned as
+ * `computed`; a PowerShell line that starts with an expression (`$x`, `(…)`, `[type]`, `@(…)`) runs no
+ * program of its own and gives no tokens.
  * @param {string[]} input
  * @param {boolean} ps
- * @returns {{tokens: string[], script?: {text: string, dialect: Dialect}, hidden?: string}}
+ * @returns {{tokens: string[], script?: {text: string, dialect: Dialect}, hidden?: string, computed?: string, nested?: string[][]}}
  */
 function unwrap(input, ps) {
   let t = input;
+  let called = false;
   for (let guard = 0; guard < 64 && t.length > 0; guard += 1) {
     const raw = t[0];
-    if (/^[({]/.test(raw)) {
-      const rest = raw.replace(/^[({]+/, '');
+    if (!ps && raw.startsWith('{')) {
+      const rest = raw.replace(/^\{+/, '');
       t = rest ? [rest, ...t.slice(1)] : t.slice(1);
       continue;
     }
@@ -73,10 +84,24 @@ function unwrap(input, ps) {
       t = t.slice(1);
       continue;
     }
-    if (ps && raw === '.') {
+    if (ps && (raw === '.' || raw === '&')) {
+      called = true;
       t = t.slice(1);
       continue;
     }
+    if (ps && !called) {
+      const assign = PS_ASSIGN.exec(raw);
+      if (assign) {
+        t = assign[1] ? [assign[1], ...t.slice(1)] : t.slice(1);
+        continue;
+      }
+      if (/^\$[\w:]+$/.test(raw) && t[1] !== undefined && PS_ASSIGN_OP.test(t[1])) {
+        t = t.slice(2);
+        continue;
+      }
+    }
+    if (ps ? called && /^[$(]/.test(raw) : /[$`]/.test(raw)) return { tokens: [], computed: t.join(' ') };
+    if (ps && /^[$([@]/.test(raw)) return { tokens: [] }; // an expression, whose substitutions are parsed separately
     const name = programName(raw, ps);
     if (PREFIX_WORDS.has(name)) {
       const values = WRAPPER_VALUES[name] ?? new Set();
@@ -93,6 +118,8 @@ function unwrap(input, ps) {
         else break;
       }
       if (name === 'timeout' && at < t.length) at += 1; // the duration
+      // watch runs its arguments as one `sh -c` line.
+      if (name === 'watch') return at < t.length ? { tokens: [], script: { text: t.slice(at).join(' '), dialect: 'bash' } } : { tokens: [] };
       t = t.slice(at);
       continue;
     }
@@ -116,23 +143,37 @@ function unwrap(input, ps) {
       if (flag >= 0) return { tokens: [name, ...args], script: { text: args.slice(flag + 1).join(' '), dialect: 'powershell' } };
     } else if (EVALUATORS.has(name)) {
       return { tokens: [name, ...args], hidden: args.join(' ') };
+    } else if (name === 'find') {
+      /** @type {string[][]} */
+      const nested = [];
+      for (let i = 0; i < args.length; i += 1) {
+        if (!FIND_EXEC.has(args[i])) continue;
+        let end = i + 1;
+        while (end < args.length && args[end] !== ';' && args[end] !== '+') end += 1;
+        if (end > i + 1) nested.push(args.slice(i + 1, end));
+        i = end;
+      }
+      return { tokens: [name, ...args], nested };
     }
-    return { tokens: [name, ...args], ...(/[$`]/.test(raw) && { hidden: input.join(' ') }) };
+    return { tokens: [name, ...args] };
   }
   return { tokens: [] };
 }
 
 /**
  * Parse a command line into its commands, tracking `cd <dir>` between segments and `git -C <dir>`.
- * Programs are normalised (see `unwrap` and `programName`) and nested shell scripts (`bash -c`,
- * `pwsh -Command`, `cmd /c`, PowerShell `-EncodedCommand`) are parsed in turn. `hidden` collects text
- * that will run but cannot be checked here: command substitutions, `eval`/`Invoke-Expression`
- * arguments, and command lines whose program is a variable.
+ * Programs are normalised (see `unwrap` and `programName`); nested shell scripts (`bash -c`,
+ * `pwsh -Command`, `cmd /c`, PowerShell `-EncodedCommand`, `watch`), the commands of `find -exec` and the
+ * text of command substitutions (`$( … )`, bash backticks, PowerShell `( … )`, and those in unquoted
+ * here-documents and `@"` here-strings) are parsed in turn, a substitution's commands listed before the
+ * command it belongs to. `hidden` collects text that will run but cannot be parsed here: the arguments of
+ * `eval`, `Invoke-Expression` and `Start-Process`. `computed` collects command lines whose program is
+ * worked out at run time (`$g push`, `"$G" pr merge`, PowerShell `& $g push`), which cannot be checked.
  * @param {string} command
  * @param {string} cwd
  * @param {{dialect?: Dialect, depth?: number}} [opts]
- * @returns {{commands: ShellCommand[], hidden: string[]}}
- * @throws {Error} When shells are nested deeper than MAX_DEPTH.
+ * @returns {{commands: ShellCommand[], hidden: string[], computed: string[]}}
+ * @throws {Error} When shells or substitutions are nested deeper than MAX_DEPTH.
  */
 export function parseShell(command, cwd, opts = {}) {
   const depth = opts.depth ?? 0;
@@ -140,14 +181,23 @@ export function parseShell(command, cwd, opts = {}) {
   const ps = opts.dialect === 'powershell';
   /** @type {string[]} */
   const hidden = [];
+  /** @type {string[]} */
+  const computed = [];
   let dir = cwd;
   /** @type {ShellCommand[]} */
   const out = [];
-  /** @type {string[]} */
-  const substituted = [];
-  for (const segment of tokenize(command, { dialect: opts.dialect, hidden: substituted })) {
+  /** @param {{commands: ShellCommand[], hidden: string[], computed: string[]}} inner */
+  const take = (inner) => {
+    out.push(...inner.commands);
+    hidden.push(...inner.hidden);
+    computed.push(...inner.computed);
+  };
+  /** @param {string[]} segment @param {number} level */
+  const visit = (segment, level) => {
+    if (level > MAX_DEPTH) throw new Error(`shell commands nested more than ${MAX_DEPTH} deep`);
     const u = unwrap(segment, ps);
     if (u.hidden !== undefined) hidden.push(u.hidden);
+    if (u.computed !== undefined) computed.push(u.computed);
     const tokens = u.tokens;
     if (tokens.length > 0) {
       if (CD.has(tokens[0])) {
@@ -169,15 +219,25 @@ export function parseShell(command, cwd, opts = {}) {
         out.push({ program: tokens[0], args: tokens.slice(1), dir });
       }
     }
-    if (u.script) {
-      const inner = parseShell(u.script.text, dir, { dialect: u.script.dialect, depth: depth + 1 });
-      out.push(...inner.commands);
-      hidden.push(...inner.hidden);
+    for (const n of u.nested ?? []) visit(n, level + 1);
+    if (u.script) take(parseShell(u.script.text, dir, { dialect: u.script.dialect, depth: depth + 1 }));
+  };
+  /** @type {{text: string, segment: number}[]} */
+  const substitutions = [];
+  const segments = tokenize(command, { dialect: opts.dialect, substitutions });
+  let next = 0;
+  /** Parse the substitutions that run before segment `upTo`, in the directory then in force. @param {number} upTo */
+  const substitute = (upTo) => {
+    for (; next < substitutions.length && substitutions[next].segment <= upTo; next += 1) {
+      take(parseShell(substitutions[next].text, dir, { dialect: opts.dialect, depth: depth + 1 }));
     }
-  }
-  // Substitution text is re-read as words, so here-document bodies and comments inside it are not mistaken for commands.
-  hidden.unshift(...substituted.map((h) => tokenize(h, { dialect: opts.dialect }).flat().join(' ')).filter(Boolean));
-  return { commands: out, hidden };
+  };
+  segments.forEach((segment, index) => {
+    substitute(index);
+    visit(segment, depth);
+  });
+  substitute(Infinity);
+  return { commands: out, hidden, computed };
 }
 
 /**

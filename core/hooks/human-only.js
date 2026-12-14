@@ -8,6 +8,8 @@ const PR_MERGE = /(?:^|\/)pulls\/\d+\/merge\/?(?:\?.*)?$/;
 const GRAPHQL_MERGE = /mergePullRequest|enablePullRequestAutoMerge/i;
 /** `gh` global flags that take the next word as their value. */
 const GH_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname']);
+/** Command text cut to fit a denial reason. */
+const short = (/** @type {string} */ t) => (t.length > 80 ? `${t.slice(0, 77)}...` : t);
 /** Hidden text that mentions gh, or git with push, is refused: it would run unchecked. */
 const mentionsGuarded = (/** @type {string} */ t) => /\bgh\b/i.test(t) || (/\bgit\b/i.test(t) && /\bpush\b/i.test(t));
 
@@ -49,12 +51,20 @@ export function humanOnlyMatch(rawTokens, prefixes) {
  */
 function check(ctx) {
   if (typeof ctx.data.parseError === 'string') throw new Error(`cannot parse the command: ${ctx.data.parseError}`);
-  const hidden = (Array.isArray(ctx.data.hidden) ? ctx.data.hidden : []).filter((/** @type {unknown} */ t) => typeof t === 'string');
-  const unchecked = hidden.find(mentionsGuarded);
+  const strings = (/** @type {unknown} */ v) => (Array.isArray(v) ? v : []).filter((/** @type {unknown} */ t) => typeof t === 'string');
+  const computed = strings(ctx.data.computed)[0];
+  if (computed !== undefined) {
+    return {
+      decision: 'block',
+      reason: `This command runs \`${short(computed)}\`, whose program is a variable or substitution worked out when it runs, which the guard cannot check; run it unwrapped so the guard can check it.`,
+      checks: [{ name: 'human-only-action', computed: true }],
+    };
+  }
+  const unchecked = strings(ctx.data.hidden).find(mentionsGuarded);
   if (unchecked !== undefined) {
     return {
       decision: 'block',
-      reason: `This command runs \`${unchecked.length > 80 ? `${unchecked.slice(0, 77)}...` : unchecked}\` inside a substitution, eval or variable, which the guard cannot check; run it unwrapped so the guard can check it.`,
+      reason: `This command runs \`${short(unchecked)}\` inside eval, Invoke-Expression or Start-Process, which the guard cannot check; run it unwrapped so the guard can check it.`,
       checks: [{ name: 'human-only-action', hidden: true }],
     };
   }
@@ -78,9 +88,10 @@ function check(ctx) {
 /**
  * action.requested (PreToolUse): deny a command only the human may run (merging a PR, starting or re-running
  * a workflow or deploy). The commands arrive parsed, with wrappers such as `env`, `sudo` and `bash -c`
- * unwrapped, so quoted text such as `echo "gh pr merge"` is an argument and never matches. Text that runs
- * but could not be parsed (`$( … )`, backticks, `eval`, `Invoke-Expression`) is denied when it mentions
- * `gh`, or `git` with `push`. Needing no network, the check fails closed: if it throws, the command is denied.
+ * unwrapped and the commands inside substitutions included, so quoted text such as `echo "gh pr merge"` is an
+ * argument and never matches. A command whose program is a variable (`$g push`, `& $g`) is always denied;
+ * text that runs but could not be parsed (`eval`, `Invoke-Expression`) is denied when it mentions `gh`, or
+ * `git` with `push`. Needing no network, the check fails closed: if it throws, the command is denied.
  * @param {import('./handlers.js').HandlerContext} ctx
  * @returns {import('./handlers.js').HandlerResult}
  */

@@ -229,10 +229,11 @@ describe('protected-branch bypasses (BEP-110)', () => {
     expect(await decide('cd sub; & git.exe push origin master 2>&1', { tool: 'PowerShell' })).toBe('deny');
     expect(await decide('git push origin feature/x', { tool: 'PowerShell' })).toBe('allow');
   });
-  it('denies a push hidden in a substitution or eval', async () => {
-    for (const c of ['echo $(git push origin master)', 'echo `git push origin x`', 'eval "git push origin master"']) {
+  it('checks a push inside a substitution, and denies one hidden in eval', async () => {
+    for (const c of ['echo $(git push origin master)', 'echo `git push origin master`', 'eval "git push origin x"']) {
       expect(await decide(c)).toBe('deny');
     }
+    expect(await decide('echo `git push origin x`')).not.toBe('deny');
   });
   it('fails closed when the protected-branch check throws', async () => {
     const { output } = await runHook('PreToolUse', pre('git push origin master'), {

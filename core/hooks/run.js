@@ -299,7 +299,9 @@ export async function runHook(hookType, payload, config = {}) {
     const given = [...new Set((result.initiatives ?? []).filter((n) => typeof n === 'string' && n))];
     const initiatives = given.length > 0 ? given : [...new Set((named.length > 0 ? named : [repo]).map((n) => initiativeOfRepo(config.repos, n, { cwd, projectDir: config.projectDir })).filter((n) => n !== undefined))];
     const why = result.decision === 'block' ? (result.reason ?? result.escalation) : result.escalation;
-    log({
+    // Every shell call raises action.requested: an allow that checked nothing and escalated nothing is not worth a log line.
+    const quiet = event === 'action.requested' && result.decision === 'allow' && !(result.checks?.length) && result.escalation === undefined;
+    if (!quiet) log({
       event,
       repo: named[0] ?? repo,
       ...(named.length > 1 && { repos: named }),
