@@ -19,7 +19,7 @@ import { readJson, writeJsonAtomic } from '../../core/state.js';
  * @property {() => number} [now] Clock (tests).
  *
  * @typedef {{event: string, data: Record<string, any>}} AdapterEvent
- * @typedef {{plans: Record<string, string>, approvals: Record<string, string>}} AdapterState
+ * @typedef {{plans: Record<string, string>, approvals: Record<string, string>, scopes: Record<string, string>}} AdapterState
  */
 
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit']);
@@ -98,6 +98,20 @@ function subdirs(p) {
   }
 }
 
+const SCOPE_VERBS = new Set(['create', 'set-repos', 'add-repo', 'remove-repo']);
+
+/**
+ * @param {string} command
+ * @returns {boolean} True for an AI-DLC `intent create|set-repos|add-repo|remove-repo` (or `intent-create`) command.
+ */
+export function isScopeCommand(command) {
+  return tokenize(command).some((t) => {
+    if (!t.some((x) => /aidlc/i.test(x))) return false;
+    const i = t.indexOf('intent');
+    return (i >= 0 && SCOPE_VERBS.has(t[i + 1])) || t.includes('intent-create');
+  });
+}
+
 /** @param {unknown} v @returns {v is Record<string, any>} */
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -118,6 +132,7 @@ export function createAdapter(options = {}) {
     return {
       plans: isObject(raw?.plans) ? raw.plans : {},
       approvals: isObject(raw?.approvals) ? raw.approvals : {},
+      scopes: isObject(raw?.scopes) ? raw.scopes : {},
     };
   }
 
@@ -238,6 +253,53 @@ export function createAdapter(options = {}) {
     return events;
   }
 
+  /**
+   * `work.scoped` after an intent create or scope-change command. AI-DLC records an intent's repos in
+   * `<root>/spaces/<space>/intents/intents.json` (`repos`) and its description in the record's
+   * `project-description.json`. A record whose repo set changed since the stored cursor emits; a record
+   * not seen before emits only when its description is recent, so old records are never replayed.
+   * @param {string} cwd
+   * @param {string} root
+   * @returns {AdapterEvent[]}
+   */
+  function scanScopes(cwd, root) {
+    const now = options.now ? options.now() : Date.now();
+    const rel = relativeTo(cwd);
+    const statePath = slash(resolve(cwd, stateFile));
+    const state = loadState(statePath);
+    /** @type {AdapterEvent[]} */
+    const events = [];
+    let changed = false;
+    for (const space of subdirs(`${root}/spaces`)) {
+      const rows = readJson(`${root}/spaces/${space}/intents/intents.json`, []);
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        if (!isObject(row) || typeof row.dirName !== 'string') continue;
+        const recordAbs = `${root}/spaces/${space}/intents/${row.dirName}`;
+        const recordDir = rel(recordAbs);
+        const repos = Array.isArray(row.repos) ? row.repos.filter((r) => typeof r === 'string').sort() : [];
+        const key = JSON.stringify(repos);
+        if (state.scopes[recordDir] === key) continue;
+        const seen = typeof state.scopes[recordDir] === 'string';
+        state.scopes[recordDir] = key;
+        changed = true;
+        const descFile = `${recordAbs}/project-description.json`;
+        let description = '';
+        let fresh = false;
+        try {
+          const parsed = JSON.parse(readFileSync(descFile, 'utf8'));
+          description = typeof parsed === 'string' ? parsed : String(parsed?.description ?? '');
+          fresh = now - statSync(descFile).mtimeMs <= RECENT_MS;
+        } catch {
+          // No readable description: nothing to compare, so no event.
+        }
+        if (description && (seen || fresh)) events.push({ event: 'work.scoped', data: { recordDir, repos, description } });
+      }
+    }
+    if (changed) saveState(statePath, state, root);
+    return events;
+  }
+
   return {
     /**
      * @param {string} hookType `Stop` or `PostToolUse`.
@@ -257,6 +319,7 @@ export function createAdapter(options = {}) {
         if (payload.tool_name === 'Bash') {
           const command = payload.tool_input?.command;
           if (typeof command === 'string' && isApproveCommand(command, stage)) return scanApprovals(cwd, root, true);
+          if (typeof command === 'string' && isScopeCommand(command)) return scanScopes(cwd, root);
         }
         return [];
       } catch (err) {

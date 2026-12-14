@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runHook } from '../../core/hooks/run.js';
-import { createAdapter, isApproveCommand, mapEvents as envMapEvents, parseAuditBlocks } from './index.js';
+import { createAdapter, isApproveCommand, isScopeCommand, mapEvents as envMapEvents, parseAuditBlocks } from './index.js';
 import { tokenize } from '../../core/shell.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -321,5 +321,49 @@ describe('end to end through runHook', () => {
     }
     const events = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).event);
     expect(events).toEqual(['plan.drafted', 'plan.approved', 'plan.approved']);
+  });
+});
+
+describe('work.scoped', () => {
+  const INTENTS = 'aidlc/spaces/default/intents';
+  const DESC = 'Add dark mode to beta-app';
+  function writeIntent(repos, description = DESC) {
+    mkdirSync(join(work, INTENTS, INTENT), { recursive: true });
+    writeFileSync(join(work, INTENTS, 'intents.json'), JSON.stringify([{ uuid: 'u1', slug: 'sample-intent', dirName: INTENT, scope: 'classic', repos, status: 'in-flight' }]));
+    writeFileSync(join(work, INTENTS, INTENT, 'project-description.json'), JSON.stringify(description));
+  }
+
+  it('emits repos and description after intent create', () => {
+    writeIntent(['alpha-app']);
+    expect(run(adapter(), 'bash-intent-create')).toEqual([{ event: 'work.scoped', data: { recordDir: `${INTENTS}/${INTENT}`, repos: ['alpha-app'], description: DESC } }]);
+  });
+
+  it('is quiet when the scope has not changed, and emits again when repos change', () => {
+    writeIntent(['alpha-app']);
+    const a = adapter();
+    expect(run(a, 'bash-intent-create')).toHaveLength(1);
+    expect(run(a, 'bash-intent-create')).toEqual([]);
+    writeIntent(['beta-app']);
+    expect(run(a, 'bash-intent-set-repos')[0].data.repos).toEqual(['beta-app']);
+  });
+
+  it('does not replay a record that is old when first seen', () => {
+    writeIntent(['alpha-app']);
+    const old = new Date(Date.now() - 3600_000);
+    utimesSync(join(work, INTENTS, INTENT, 'project-description.json'), old, old);
+    expect(run(adapter(), 'bash-intent-create')).toEqual([]);
+  });
+
+  it('ignores unrelated commands and Stop', () => {
+    writeIntent(['alpha-app']);
+    expect(run(adapter(), 'bash-unrelated')).toEqual([]);
+    expect(run(adapter(), 'bash-intent-create', 'Stop')).toEqual([]);
+  });
+
+  it('recognises intent commands', () => {
+    expect(isScopeCommand('aidlc intent create --scope x')).toBe(true);
+    expect(isScopeCommand('bun .claude/tools/aidlc.ts intent add-repo beta-app')).toBe(true);
+    expect(isScopeCommand('aidlc intent list')).toBe(false);
+    expect(isScopeCommand('git commit -m "intent create"')).toBe(false);
   });
 });

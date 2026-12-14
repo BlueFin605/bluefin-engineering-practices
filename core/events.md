@@ -9,6 +9,7 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule). |
 | `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit; it never blocks. |
 | `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
+| `work.scoped` | An AI-DLC intent was created or its repo set changed (`{recordDir, repos, description}`); advisory scope check. |
 | `push.requested` | The agent is about to run `git push` (`PreToolUse`); a push to a branch whose PR already merged is denied. |
 
 Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `SessionStart` to `session.started {source, repoDir}`, `Stop` to `task.closing`, and `SubagentStop` to `task.closing {agentId, agentType}` (see Subagents below); project adapters are added with `--adapter <module>`.
@@ -59,6 +60,12 @@ Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pa
 The built-in core adapter raises `push.requested {repoDir, refs}` on a `PreToolUse` Bash call running `git push` (same exclusions as `pr.changed`: not `--delete`, `--dry-run`, tags-only). `refs` are the non-flag arguments: the remote, then refspecs. The entry script is `core/hooks/pre-tool-use.js`.
 
 The default handler (`core/hooks/push-guard.js`) resolves the branches pushed: each refspec's destination (`x`, `HEAD:x` and `src:refs/heads/x` give `x`; tags are skipped), and with no refspec, or a bare `HEAD`, the current branch (`git symbolic-ref --short HEAD` in `repoDir`). For each it runs `gh pr list --head <branch> --state all --json state,number`. If any PR is `OPEN` the push is allowed; otherwise if one is `MERGED` the push is denied with `PR #N for this branch is already merged; start a new branch from the default branch.` (the highest merged number), returned as `hookSpecificOutput.permissionDecision: deny`. No PR or only closed PRs allow. It fails open: a `gh` failure or unreadable output allows the push, logs an escalation (`push guard unavailable: ...`) and shows a `systemMessage`.
+
+## work.scoped
+
+The AI-DLC adapter raises `work.scoped {recordDir, repos, description}` on a `PostToolUse` Bash call running `aidlc intent create`, `set-repos`, `add-repo` or `remove-repo`. It reads the record's `repos` from `<root>/spaces/<space>/intents/intents.json` and its description from the record's `project-description.json`, and emits when the repo set differs from the adapter's stored cursor (a record not seen before emits only if its description was written in the last 10 minutes).
+
+The default handler (`core/hooks/work-scope.js`) reads the submodule names from `<project dir>/.gitmodules` at runtime and matches each, as a whole word and case-insensitively, against the description. When a named submodule is not among `repos` (or no repos are recorded), it returns `additionalContext` telling the model to confirm the target repo with the human before continuing. It is advisory: the decision is always `allow`. No `.gitmodules` or no match means no output.
 
 ## session.started
 

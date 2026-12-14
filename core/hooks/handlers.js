@@ -16,6 +16,7 @@ import { prChanged } from './pr-review.js';
 import { sessionStarted } from './session-audit.js';
 import { toAdf } from '../../practices/work-breakdown/jira-sync.js';
 import { pushRequested } from './push-guard.js';
+import { workScoped } from './work-scope.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
 // practice-supplied check once more than one practice needs a Stop-time format check.
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
@@ -384,6 +385,7 @@ export const defaultHandlers = {
   'task.closing': taskClosing,
   'pr.changed': prChanged,
   'push.requested': pushRequested,
+  'work.scoped': workScoped,
   'session.started': sessionStarted,
 };
 

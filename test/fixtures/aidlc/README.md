@@ -8,3 +8,6 @@ The payload shapes, command forms and audit block format come from a real AI-DLC
 Delivery Planning, so the delivery-planning fixtures are the real payloads with the stage slug and path substituted
 (the `intent-capture` and `requirements-analysis` rows keep their real shapes). The `Approves Together` row is
 synthetic, built to the documented format. Names, paths and ids are placeholders.
+
+`hooks/bash-intent-create.json` and `bash-intent-set-repos.json` carry the command forms of `intent create` and `intent set-repos`;
+the tests write the `intents.json` row and `project-description.json` those commands produce (`repos`, `dirName`, a description string).
