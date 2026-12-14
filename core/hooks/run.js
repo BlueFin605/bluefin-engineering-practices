@@ -37,6 +37,7 @@ import { rmSync } from 'node:fs';
  * @property {string} [humanLabel] Jira label for human-owned tasks.
  * @property {Partial<import('./config.js').StatusNames>} [statuses] Tracker status names that differ from the defaults.
  * @property {string[]} [protectedBranches] Protected branch names (default `master`, `main`).
+ * @property {string[]} [humanOnlyCommands] Extra command prefixes only the human may run.
  * @property {string[]} [configWarnings] Bad config values that were ignored; shown once.
  * @property {Array<string|Adapter>} [adapters] Module paths (absolute) or adapter objects, after the core adapter.
  * @property {Record<string, (ctx: import('./handlers.js').HandlerContext) => HandlerResult | Promise<HandlerResult>>} [handlers] Overrides on top of the defaults.
@@ -234,7 +235,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel, statuses: config.statuses, protectedBranches: config.protectedBranches });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };

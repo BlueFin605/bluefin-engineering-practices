@@ -56,6 +56,7 @@ function stdoutOf(response) {
  * - `Stop` becomes `task.closing`; `SubagentStop` becomes `task.closing {agentId, agentType}` (gate that subagent's files only).
  *   `SubagentStart` maps to nothing (it only registers the running subagent).
  * - `PreToolUse` Bash running `git push` (same exclusions) becomes `push.requested {repoDir, refs}`; its handler may deny.
+ * - `PreToolUse` Bash becomes `action.requested {commands: [{tokens}]}` (every parsed command, program first), which the human-only check may deny.
  * - `PostToolUse` Bash running `gh pr create`, or `git push` on a branch with an open PR,
  *   becomes `pr.changed {repoDir, pr, url}`. Never throws. Transient `gh` failures are retried; a branch with no PR emits
  *   nothing, but any other `gh` failure emits `pr.changed {repoDir, unavailable: reason}` so the handler can say the review was skipped.
@@ -89,12 +90,22 @@ export function mapEvents(hookType, payload, opts = {}) {
   }
   if ((hookType !== 'PostToolUse' && hookType !== 'PreToolUse') || payload.tool_name !== 'Bash') return [];
   const command = payload.tool_input?.command;
-  if (typeof command !== 'string' || !/\b(gh|git)\b/.test(command)) return [];
+  if (typeof command !== 'string') return [];
+  /** @type {Array<{event: string, data: Record<string, any>}>} */
+  const requested = [];
+  if (hookType === 'PreToolUse') {
+    // Every command is offered to the human-only check (config can name any program), so it is not limited to gh/git.
+    const commands = shellCommands(command, typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd())
+      .filter((c) => c.program)
+      .map((c) => ({ tokens: [c.program, ...(c.sub === undefined ? [] : [c.sub]), ...c.args] }));
+    if (commands.length > 0) requested.push({ event: 'action.requested', data: { commands } });
+  }
+  if (!/\b(gh|git)\b/.test(command)) return requested;
   const exec = opts.exec ?? defaultExec;
   try {
     const found = findPrCommand(command, typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd());
-    if (!found) return [];
-    if (hookType === 'PreToolUse') return found.kind === 'push' ? [{ event: 'push.requested', data: { repoDir: found.dir, refs: found.refs ?? [], ...(found.deleting && { deleting: true }) } }] : [];
+    if (!found) return requested;
+    if (hookType === 'PreToolUse') return found.kind === 'push' ? [...requested, { event: 'push.requested', data: { repoDir: found.dir, refs: found.refs ?? [], ...(found.deleting && { deleting: true }) } }] : requested;
     if (found.kind === 'push' && found.deleting) return []; // deleting a branch changes no pull request
     if (found.kind === 'create') {
       const m = PR_URL.exec(stdoutOf(payload.tool_response));

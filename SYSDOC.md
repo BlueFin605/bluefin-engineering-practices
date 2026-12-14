@@ -23,8 +23,9 @@ flowchart LR
 | `core/hooks/stop.js`, `post-tool-use.js`, `pre-tool-use.js` (plus the session and subagent scripts below) | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
 | `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. `config.js` also validates `statuses` (`backlog`, `ready`, `waitingForHuman`) and `protectedBranches`: bad values are ignored with a warning shown once, and the defaults apply. It exports `statusNames(config)` and `protectedBranches(config)`, the single source for the tracker status names and the protected branch list that every rule reads. |
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
-| `core/hooks/core-adapter.js` | Built-in adapter: `SessionStart` to `session.started`; `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`; `PreToolUse` `git push` to `push.requested`. |
+| `core/hooks/core-adapter.js` | Built-in adapter: `SessionStart` to `session.started`; `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`; `PreToolUse` `git push` to `push.requested`, and every `PreToolUse` Bash command to `action.requested`. |
 | `core/hooks/push-guard.js` | `push.requested`: resolves the branch being pushed and denies a push to, or deletion of, a protected branch, and a push when its PR has merged and none is open; fails open when `gh` or `git` fails. |
+| `core/hooks/human-only.js` | `action.requested`: denies `gh pr merge`, `gh workflow run`, `gh api` to a `/dispatches` path, and the config `humanOnlyCommands` prefixes (matched on the parsed command's leading words, so quoted text never matches). The reason names `humanOwner` (else "a human") and says to raise a human task. `config.js` validates the key and exports `humanOnlyCommands(config)`. |
 | `core/hooks/git-command.js` | `shellCommands(command, cwd)`: parses a shell line (quotes, `&&`/`;`/`|`, `cd`, `git -C`) into `{program, sub, args, dir}` commands. Shared by hooks that must know what the agent is about to run. |
 | `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). The plan review posts its verdict on the Epic (findings as `[item] message`); the created comment id is logged as a `plan-comment` check, and a failed post is returned as a `systemMessage` on both the Stop and `plan.written` paths. |
 | `core/hooks/dod.js` | Definition-of-Done gate: change detection, session scoping, per-package cache, branch rule, loop guard. |
@@ -46,7 +47,7 @@ flowchart LR
 
 ## Events
 
-Seven neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `session.started`, `plan.drafted`, `plan.written`, `plan.approved`, `task.closing`, `pr.changed`, `push.requested`; the AI-DLC adapter adds `work.scoped`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
+Eight neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `session.started`, `plan.drafted`, `plan.written`, `plan.approved`, `task.closing`, `pr.changed`, `push.requested`, `action.requested`; the AI-DLC adapter adds `work.scoped`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
 
 ## Loader
 

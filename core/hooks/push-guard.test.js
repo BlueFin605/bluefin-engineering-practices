@@ -12,24 +12,26 @@ const git = (branch = 'feature/x') => vi.fn((args) => {
   throw new Error(`unexpected git ${args.join(' ')}`);
 });
 const gh = (reply) => vi.fn((file, args) => (typeof reply === 'function' ? reply(file, args) : reply));
+/** The push.requested events a PreToolUse payload maps to (the human-only `action.requested` is covered in human-only.test.js). */
+const pushEvents = (payload) => mapEvents('PreToolUse', payload).filter((e) => e.event !== 'action.requested');
 const run = (command, exec, g = git()) => runHook('PreToolUse', pre(command), { exec, git: g, sleep: () => {}, log: undefined, projectDir: CWD });
 
 describe('push.requested mapping', () => {
   it('maps git push on PreToolUse with its remote and refspecs', () => {
-    expect(mapEvents('PreToolUse', pre('git push -u origin feature/x HEAD:y'))).toEqual([{ event: 'push.requested', data: { repoDir: CWD, refs: ['origin', 'feature/x', 'HEAD:y'] } }]);
+    expect(pushEvents(pre('git push -u origin feature/x HEAD:y'))).toEqual([{ event: 'push.requested', data: { repoDir: CWD, refs: ['origin', 'feature/x', 'HEAD:y'] } }]);
   });
   it('ignores non-push commands, dry runs, deletes and gh pr create', () => {
     for (const c of ['git status', 'git push --dry-run', 'gh pr create --fill', 'ls']) {
-      expect(mapEvents('PreToolUse', pre(c))).toEqual([]);
+      expect(pushEvents(pre(c))).toEqual([]);
     }
   });
   it('maps a delete as a deleting push on PreToolUse and not at all on PostToolUse', () => {
-    expect(mapEvents('PreToolUse', pre('git push --delete origin x'))).toEqual([{ event: 'push.requested', data: { repoDir: CWD, refs: ['origin', 'x'], deleting: true } }]);
-    expect(mapEvents('PreToolUse', pre('git push origin :x'))[0].data.deleting).toBe(true);
+    expect(pushEvents(pre('git push --delete origin x'))).toEqual([{ event: 'push.requested', data: { repoDir: CWD, refs: ['origin', 'x'], deleting: true } }]);
+    expect(pushEvents(pre('git push origin :x'))[0].data.deleting).toBe(true);
     expect(mapEvents('PostToolUse', { ...pre('git push --delete origin x'), tool_response: '' }, { exec: vi.fn() })).toEqual([]);
   });
   it('does not emit pr.changed on PreToolUse', () => {
-    expect(mapEvents('PreToolUse', pre('gh pr create')).map((e) => e.event)).not.toContain('pr.changed');
+    expect(pushEvents(pre('gh pr create')).map((e) => e.event)).not.toContain('pr.changed');
   });
 });
 

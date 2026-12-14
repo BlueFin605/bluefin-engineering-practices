@@ -22,6 +22,7 @@ import { loadRepoInitiatives } from './initiative.js';
  * @property {string|undefined} humanLabel Jira label put on human-owned tasks (BEP_CONFIG `humanLabel`; default "human").
  * @property {Partial<StatusNames>|undefined} statuses Tracker status names that differ from the defaults (BEP_CONFIG `statuses`: `backlog`, `ready`, `waitingForHuman`); read them with `statusNames`.
  * @property {string[]|undefined} protectedBranches Branch names never committed to directly (BEP_CONFIG `protectedBranches`); read it with `protectedBranches()`.
+ * @property {string[]|undefined} humanOnlyCommands Extra command prefixes only the human may run (BEP_CONFIG `humanOnlyCommands`: a list of strings such as `"npm run deploy"`); read it with `humanOnlyCommands()`.
  * @property {string[]} configWarnings Bad BEP_CONFIG values that were ignored (the defaults apply); shown to the human once.
  */
 
@@ -54,10 +55,24 @@ export const statusNames = (config) => ({ ...DEFAULT_STATUSES, ...config?.status
 export const protectedBranches = (config) => [...(config?.protectedBranches ?? DEFAULT_PROTECTED_BRANCHES)];
 
 /**
+ * Command prefixes nobody but the human runs, whatever the config says. Each is the leading
+ * words of a command; `gh api` calls to a `/dispatches` path are handled separately (see human-only.js).
+ * @type {readonly string[]}
+ */
+export const DEFAULT_HUMAN_ONLY_COMMANDS = Object.freeze(['gh pr merge', 'gh workflow run']);
+
+/**
+ * The human-only command prefixes in force: the built-in ones plus any configured, each as a list of words.
+ * @param {{humanOnlyCommands?: string[]}|undefined} config Hook config or handler context.
+ * @returns {string[][]}
+ */
+export const humanOnlyCommands = (config) => [...DEFAULT_HUMAN_ONLY_COMMANDS, ...(config?.humanOnlyCommands ?? [])].map((c) => c.trim().split(/\s+/));
+
+/**
  * Validate the `statuses` and `protectedBranches` BEP_CONFIG keys. Bad values never throw: they are
  * left out (the defaults apply) and described in `warnings`.
  * @param {Record<string, unknown>} file
- * @returns {{statuses: Partial<StatusNames>|undefined, protectedBranches: string[]|undefined, warnings: string[]}}
+ * @returns {{statuses: Partial<StatusNames>|undefined, protectedBranches: string[]|undefined, humanOnlyCommands: string[]|undefined, warnings: string[]}}
  */
 function resolveNames(file) {
   /** @type {string[]} */
@@ -83,7 +98,13 @@ function resolveNames(file) {
     if (Array.isArray(b) && b.length > 0 && b.every((x) => typeof x === 'string' && x.trim())) branches = /** @type {string[]} */ (b);
     else warnings.push(`BEP_CONFIG "protectedBranches" must be a non-empty list of non-empty strings; using ${DEFAULT_PROTECTED_BRANCHES.join(', ')}`);
   }
-  return { statuses: Object.keys(found).length > 0 ? found : undefined, protectedBranches: branches, warnings };
+  let humanOnly;
+  const h = file.humanOnlyCommands;
+  if (h !== undefined) {
+    if (Array.isArray(h) && h.every((x) => typeof x === 'string' && x.trim())) humanOnly = /** @type {string[]} */ (h);
+    else warnings.push('BEP_CONFIG "humanOnlyCommands" must be a list of non-empty strings such as "npm run deploy"; only the built-in human-only commands apply');
+  }
+  return { statuses: Object.keys(found).length > 0 ? found : undefined, protectedBranches: branches, humanOnlyCommands: humanOnly, warnings };
 }
 
 /**
@@ -176,6 +197,7 @@ export function parseConfig(argv, env, cwd) {
   return {
     statuses: names.statuses,
     protectedBranches: names.protectedBranches,
+    humanOnlyCommands: names.humanOnlyCommands,
     configWarnings: names.warnings,
     jira: jiraResolved.jira,
     jiraProblem: jiraResolved.problem,

@@ -10,6 +10,7 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule) on the files this session edited. |
 | `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit; it never blocks. |
 | `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
+| `action.requested` | The agent is about to run a Bash command (`PreToolUse`); a human-only command (`gh pr merge`, `gh workflow run`, `gh api .../dispatches`, config `humanOnlyCommands`) is denied. |
 | `work.scoped` | An AI-DLC intent was created or its repo set changed (`{recordDir, repos, description}`); advisory scope check. |
 | `push.requested` | The agent is about to run `git push` (`PreToolUse`); a push to, or deletion of, a protected branch is denied, as is a push to a branch whose PR already merged. |
 
@@ -55,6 +56,12 @@ The default `pr.changed` handler:
 4. Posts one `gh pr comment` (60 s timeout, not retried): when a check failed it has two sections, deterministic check results then reviewer findings; the reviewer part is grouped by must-fix / should-fix / note (a comment failure is an escalation). A failed check, a must-fix, or an unavailable reviewer blocks (a failure on exactly one checklist item is first confirmed with one more reviewer run; only a second failure blocks, and the result is logged as `confirmation`), and the block reason lists the failed checks and the findings together. `PostToolUse` has no real "block": the `{decision: 'block', reason}` response is shown to the model as feedback.
 
 Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pass skips the reviewer (also when only the check results changed: the stored result is reused and a new comment shows the new check results); after a failure it re-blocks with the stored findings without calling the reviewer. `PostToolUse` has no `stop_hook_active`, so the loop guard counts identical consecutive blocks per PR and diff hash: after 3, the next identical one is allowed with an escalation and a `systemMessage`. The plan reviewer re-blocks an unchanged failed plan the same way (`reviews.json`).
+
+## action.requested
+
+The built-in core adapter raises `action.requested {commands}` on every `PreToolUse` Bash call. `commands` is the parsed command line (`core/hooks/git-command.js`): one `{tokens}` per command, program first (for git, the subcommand next), with quoted text, `&&`/`;` chains, `cd` and `git -C dir` understood, so `echo "gh pr merge"` is an `echo` command and never matches.
+
+The default handler (`core/hooks/human-only.js`) denies a command that is human-only: `gh pr merge`, `gh workflow run`, a `gh api` call with any argument ending in `/dispatches` (with or without a query string, any method or flags), and any prefix in config `humanOnlyCommands`. A prefix is a string of the leading words of a command, for example `"npm run deploy"`; it matches when the command starts with those words. Leading `gh` flags (`-R owner/repo`) are skipped. Look-alikes such as `gh pr view`, `gh pr list`, `gh workflow list` and `gh api repos/o/r/pulls` are allowed. The denial is `hookSpecificOutput.permissionDecision: deny` with a reason naming `humanOwner` (config; default "a human") and telling the agent to raise a human task instead. A `humanOnlyCommands` value that is not a list of non-empty strings is ignored with a warning. The piece `practices/definition-of-done/human-only-actions.md` carries the guidance.
 
 ## push.requested
 

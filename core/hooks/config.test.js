@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_PROTECTED_BRANCHES, DEFAULT_STATUSES, parseConfig, protectedBranches, statusNames } from './config.js';
+import { DEFAULT_PROTECTED_BRANCHES, DEFAULT_STATUSES, humanOnlyCommands, parseConfig, protectedBranches, statusNames } from './config.js';
 
 let dir;
 beforeEach(() => {
@@ -87,5 +87,25 @@ describe('parseConfig statuses and protectedBranches', () => {
     expect(withFile({ statuses: 'x' }).configWarnings).toHaveLength(1);
     expect(withFile({ protectedBranches: 'main' }).configWarnings).toHaveLength(1);
     expect(withFile({ protectedBranches: [] }).configWarnings).toHaveLength(1);
+  });
+});
+
+describe('parseConfig humanOnlyCommands', () => {
+  it('is absent by default and keeps the built-in commands', () => {
+    const c = withFile({});
+    expect(c.humanOnlyCommands).toBeUndefined();
+    expect(humanOnlyCommands(c)).toEqual([['gh', 'pr', 'merge'], ['gh', 'workflow', 'run']]);
+  });
+  it('extends the built-in commands with a valid list', () => {
+    const c = withFile({ humanOnlyCommands: ['npm run deploy'] });
+    expect(c.configWarnings).toEqual([]);
+    expect(humanOnlyCommands(c)).toContainEqual(['npm', 'run', 'deploy']);
+  });
+  it('fails open with a warning on a bad value', () => {
+    for (const bad of ['npm run deploy', ['ok', 3], [''], { a: 1 }]) {
+      const c = withFile({ humanOnlyCommands: bad });
+      expect(c.configWarnings.join(' ')).toContain('humanOnlyCommands');
+      expect(humanOnlyCommands(c)).toHaveLength(2);
+    }
   });
 });
