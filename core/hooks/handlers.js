@@ -48,6 +48,7 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {number} [reviewTimeoutMs] Reviewer timeout, default 100s; always cut to the time left before `deadline`.
  * @property {number} [deadline] Absolute `Date.now()` time by which this hook run must finish its work (see limits.js).
  * @property {string} [jiraProblem] Why `jira` is unset although a Jira config was named.
+ * @property {import('./initiative.js').RepoInitiatives[]} [repos] Per-repo Jira initiative config (active, branches); a plan for a project not listed is not checked.
  * @property {string} [escalateTo] Who a Definition-of-Done escalation tells the agent to ask (default "ask the human owner").
  * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
  * @property {import('./dod.js').RepoScan[]} [scans] Repo scan already made this run (Stop, for session attribution); the DoD gate reuses it when it covers the same root.
@@ -151,6 +152,7 @@ async function reviewPlanFile(ctx, file) {
     escalations.push(...sync.escalations);
     checks.push(...sync.checks);
     if (sync.deferred) return defer('the rest of the Jira sync');
+    if (sync.needsInitiative) return { ...out, block: `Jira sync of ${path} did not run:\n${sync.error}\n\nFix plan.yaml and stop again.` };
     if (!sync.ok) {
       return { ...out, block: sync.thrown ? `Jira sync of ${path} failed: ${sync.error}\n\nStop again to retry.` : `Jira sync of ${path} failed:\n${sync.error}\n\nFix the cause and stop again.` };
     }

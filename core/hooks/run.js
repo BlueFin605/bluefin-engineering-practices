@@ -21,6 +21,7 @@ import { rmSync } from 'node:fs';
  * @property {string} [log]
  * @property {string} [projectDir] Claude Code project directory (CLAUDE_PROJECT_DIR): anchors hook state and relative event paths; default the payload cwd.
  * @property {{site: string, credential: string}} [jira] Jira site and credential name for handlers that touch Jira.
+ * @property {import('./initiative.js').RepoInitiatives[]} [repos] Per-repo Jira initiative config (see `--repo-config-dir`).
  * @property {string} [jiraProblem] Why `jira` is unset although a Jira config was named; shown to the human once per distinct problem.
  * @property {import('./handlers.js').HandlerContext['review']} [review] Plan reviewer override (tests; defaults to `claude -p`).
  * @property {number} [reviewTimeoutMs]
@@ -199,7 +200,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };

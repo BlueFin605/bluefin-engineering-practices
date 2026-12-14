@@ -84,6 +84,7 @@ export async function planApproved(ctx) {
     const sync = await syncPlanFile(ctx, file, rel);
     notes.push(...sync.escalations);
     if (sync.deferred) return { decision: 'allow', escalation: [`plan approved but the hook deadline was reached during the Jira sync of ${rel}; run the sync and move the tickets by hand`, ...notes].join('; '), systemMessage: `plan approved: Jira sync of ${rel} did not finish before the hook deadline` };
+    if (sync.needsInitiative) return { decision: 'allow', escalation: [`plan approved but the initiative in ${rel} is not confirmed, so it was not synced and tickets were not moved. Ask the human which initiative, then sync:\n${sync.error}`, ...notes].join('; ') };
     if (!sync.ok) return { decision: 'allow', escalation: [`plan approved but plan.yaml has no Jira keys and the sync failed: ${sync.error}; tickets were not moved`, ...notes].join('; ') };
     try {
       plan = parse(readFileSync(file, 'utf8'));

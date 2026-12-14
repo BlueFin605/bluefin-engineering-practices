@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
+import { parse } from 'yaml';
+import { checkInitiative, currentBranch } from './initiative.js';
 import { syncPlan } from '../../practices/work-breakdown/jira-sync.js';
 
 /**
@@ -36,7 +38,7 @@ export const sha256 = (/** @type {string|Buffer} */ x) => createHash('sha256').u
  * @param {import('./handlers.js').HandlerContext} ctx
  * @param {string} file Absolute plan.yaml path.
  * @param {string} path Display path for messages.
- * @returns {Promise<{ok: boolean, thrown?: boolean, skipped?: boolean, deferred?: boolean, error?: string, escalations: string[], checks: unknown[]}>}
+ * @returns {Promise<{ok: boolean, needsInitiative?: boolean, thrown?: boolean, skipped?: boolean, deferred?: boolean, error?: string, escalations: string[], checks: unknown[]}>}
  */
 export async function syncPlanFile(ctx, file, path) {
   /** @type {string[]} */
@@ -52,6 +54,13 @@ export async function syncPlanFile(ctx, file, path) {
     return { ok: true, skipped: true, escalations, checks };
   }
   try {
+    // Gate every sync entry point: the initiative must be one the human chose (active, branch-mapped or confirmed).
+    const plan = parse(readFileSync(file, 'utf8'));
+    const gate = checkInitiative(plan, ctx.repos, ctx.repos?.length ? currentBranch(ctx, ctx.repos, plan?.project) : undefined);
+    if (!gate.ok) {
+      checks.push({ name: 'jira-sync', ok: false, needsInitiative: true });
+      return { ok: false, needsInitiative: true, error: gate.message, escalations, checks };
+    }
     const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth, humanOwner: ctx.humanOwner, humanLabel: ctx.humanLabel, deadline: ctx.deadline });
     checks.push({ name: 'jira-sync', ok: sync.errors.length === 0, created: sync.created.length, updated: sync.updated.length, orphans: sync.orphans.length });
     escalations.push(...sync.warnings.map((w) => `Jira sync of ${path}: ${w}`));
