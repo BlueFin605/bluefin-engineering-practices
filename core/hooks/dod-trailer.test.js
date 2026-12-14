@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultGit, scanRepos } from './dod.js';
 import { defaultHandlers } from './handlers.js';
-import { recordSnapshot, takeHeads } from './session-files.js';
+import { recordSnapshot, takeHeads, takeRemotes } from './session-files.js';
 
 vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
 
@@ -26,7 +26,12 @@ const commit = (message) => {
   git(['commit', '-q', '-m', message]);
 };
 /** Start the session: its baseline records today's HEAD per repo. */
-const begin = () => recordSnapshot({ cwd: work, stateDir: state }, [], Date.now(), 's1', takeHeads(scanRepos(defaultGit, work)));
+const begin = () => {
+  const scans = scanRepos(defaultGit, work);
+  recordSnapshot({ cwd: work, stateDir: state }, [], Date.now(), 's1', takeHeads(scans), takeRemotes(defaultGit, scans));
+};
+/** A baseline written before remote tips were snapshotted. */
+const beginLegacy = () => recordSnapshot({ cwd: work, stateDir: state }, [], Date.now(), 's1', takeHeads(scanRepos(defaultGit, work)));
 const stop = (extra = {}) =>
   defaultHandlers['task.closing']({ event: 'task.closing', data: {}, payload: { session_id: 's1' }, cwd: work, stateDir: state, getPieces: () => [], ...extra });
 
@@ -136,6 +141,60 @@ describe('commit trailer check at task.closing', () => {
       git(['commit', '-q', '-m', msg], other);
       git(['push', '-q', 'origin', 'master'], other);
     };
+
+    it('flags the session\'s own un-trailered commit that it pushed before Stop', async () => {
+      withOrigin();
+      git(['switch', '-q', '-c', 'feature/y']);
+      begin();
+      commit('pushed, no trailer');
+      git(['push', '-q', '-u', 'origin', 'feature/y']);
+      const r = await stop();
+      expect(r.decision).toBe('block');
+      expect(r.reason).toContain('pushed, no trailer');
+    });
+
+    it('passes the session\'s own trailered commit that it pushed', async () => {
+      withOrigin();
+      git(['switch', '-q', '-c', 'feature/y']);
+      begin();
+      commit('pushed\n\nKanban: BEP-1');
+      git(['push', '-q', '-u', 'origin', 'feature/y']);
+      expect((await stop()).decision).toBe('allow');
+    });
+
+    it('a pull of others\' commits authored during the session, after the session pushed its own', async () => {
+      const other = withOrigin();
+      begin();
+      commit('mine\n\nKanban: BEP-1');
+      git(['push', '-q', 'origin', 'feature/x:refs/heads/feature/x']);
+      otherCommit(other, 'theirs, no trailer');
+      git(['pull', '-q', '--no-rebase', 'origin', 'master']);
+      expect((await stop()).decision).toBe('allow');
+    });
+
+    it('without a remote snapshot (older baseline) falls back to excluding every remote ref', async () => {
+      withOrigin();
+      git(['switch', '-q', '-c', 'feature/y']);
+      beginLegacy();
+      commit('pushed, no trailer');
+      git(['push', '-q', '-u', 'origin', 'feature/y']);
+      expect((await stop()).decision).toBe('allow');
+    });
+
+    it('costs two git calls at Stop (log and config) and one for-each-ref at the baseline', async () => {
+      withOrigin();
+      const calls = [];
+      const spy = (args, cwd, input) => (calls.push(args[0]), defaultGit(args, cwd, input));
+      const scans = scanRepos(defaultGit, work);
+      expect(Object.keys(takeRemotes(spy, scans))).toHaveLength(1);
+      expect(calls).toEqual(['for-each-ref']);
+      begin();
+      commit('a\n\nKanban: BEP-1');
+      calls.length = 0;
+      await stop({ git: spy });
+      expect(calls.filter((c) => c === 'log')).toHaveLength(1);
+      expect(calls.filter((c) => c === 'config')).toHaveLength(1);
+    });
 
     it('a pull that brings others\' commits', async () => {
       const other = withOrigin();

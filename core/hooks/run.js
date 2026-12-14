@@ -10,7 +10,7 @@ import { DEFAULT_DEADLINE_MS } from './limits.js';
 import { findProjectRoot, projectRoot, readJson, writeJsonAtomic } from '../state.js';
 import { defaultGit, scanRepos } from './dod.js';
 import { startAgent, stopAgent } from './agents.js';
-import { finalizeSession, hasBaseline, recordEdit, recordSnapshot, takeHeads, takeSnapshot } from './session-files.js';
+import { finalizeSession, hasBaseline, recordEdit, recordSnapshot, takeHeads, takeRemotes, takeSnapshot } from './session-files.js';
 import { rmSync } from 'node:fs';
 
 /**
@@ -186,7 +186,7 @@ function trackSessionFiles(hookType, payload, ctx, git) {
     const scans = scanRepos(git, projectRoot(ctx));
     if (!scans) return undefined;
     const dirty = takeSnapshot(scans);
-    if (first) recordSnapshot(ctx, dirty, undefined, undefined, takeHeads(scans));
+    if (first) recordSnapshot(ctx, dirty, undefined, undefined, takeHeads(scans), takeRemotes(git, scans));
     else finalizeSession(ctx, dirty);
     return scans;
   } catch (err) {
