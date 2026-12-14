@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -171,5 +171,79 @@ describe('runHook session file tracking', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('initiative on logged events', () => {
+    const repos = [{ repo: 'widgets', project: 'WID', active: 'init-active', branches: { 'feature/a': 'init-a' } }, { repo: 'gadgets', project: 'GAD', active: 'init-gad' }];
+    /** A project dir holding repo checkouts on the given branches. */
+    const project = (heads) => {
+      const dir = mkdtempSync(join(tmpdir(), 'bep-run-init-'));
+      for (const [name, branch] of Object.entries(heads)) {
+        mkdirSync(join(dir, name, '.git'), { recursive: true });
+        writeFileSync(join(dir, name, '.git', 'HEAD'), `ref: refs/heads/${branch}\n`);
+      }
+      return dir;
+    };
+    const lastLine = (log) => JSON.parse(readFileSync(log, 'utf8').trim().split('\n').pop());
+    const closing = (repoNames) => ({ 'task.closing': () => ({ decision: 'allow', repos: repoNames }) });
+
+    it('the branch mapping wins over the active initiative', async () => {
+      const dir = project({ widgets: 'feature/a' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, repos, handlers: closing(undefined) });
+        expect(lastLine(log).initiative).toBe('init-a');
+        expect(lastLine(log).initiatives).toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to the active initiative when the branch is unmapped', async () => {
+      const dir = project({ widgets: 'feature/other' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, repos, handlers: closing(undefined) });
+        expect(lastLine(log).initiative).toBe('init-active');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('omits the field without config, or for a repo the config does not list', async () => {
+      const dir = project({ widgets: 'feature/a', other: 'main' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, handlers: closing(undefined) });
+        expect('initiative' in lastLine(log)).toBe(false);
+        await runHook('Stop', { cwd: join(dir, 'other') }, { log, projectDir: dir, repos, handlers: closing(undefined) });
+        expect('initiative' in lastLine(log)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('an event naming several repos logs the first initiative plus an initiatives array', async () => {
+      const dir = project({ widgets: 'feature/a', gadgets: 'main' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, repos, handlers: closing(['widgets', 'gadgets']) });
+        expect(lastLine(log)).toMatchObject({ repo: 'widgets', repos: ['widgets', 'gadgets'], initiative: 'init-a', initiatives: ['init-a', 'init-gad'] });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("a handler's own initiatives (plan events) win over the repo lookup", async () => {
+      const dir = project({ widgets: 'feature/a' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        const handlers = { 'task.closing': () => ({ decision: 'allow', repos: ['widgets'], initiatives: ['init-from-plan'] }) };
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, repos, handlers });
+        expect(lastLine(log).initiative).toBe('init-from-plan');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });

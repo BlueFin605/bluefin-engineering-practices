@@ -31,6 +31,25 @@ export function planRepos(ctx, file) {
   return name ? [name] : [];
 }
 
+/**
+ * The `initiative` label each plan file carries, de-duplicated. Unreadable plans and plans
+ * without a label contribute nothing.
+ * @param {string[]} files Absolute plan.yaml paths.
+ * @returns {string[]}
+ */
+export function planInitiatives(files) {
+  const out = new Set();
+  for (const file of files) {
+    try {
+      const v = parse(readFileSync(file, 'utf8'))?.initiative;
+      if (typeof v === 'string' && v.trim()) out.add(v.trim());
+    } catch {
+      // An unreadable plan has no initiative to report.
+    }
+  }
+  return [...out];
+}
+
 /** @param {import('./handlers.js').HandlerContext} ctx */
 const reviewsFile = (ctx) => join(stateDirOf(ctx), 'reviews.json');
 

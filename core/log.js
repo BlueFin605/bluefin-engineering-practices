@@ -9,6 +9,8 @@ import { basename, dirname, join, parse, resolve } from 'node:path';
  * @property {string} event Neutral event name.
  * @property {string} repo Repo the event was about (the first of `repos`); the repo the hook ran in when the handler named none.
  * @property {string[]} [repos] Every repo the event concerned, present only when there is more than one.
+ * @property {string} [initiative] Initiative the event belongs to (the first of `initiatives`): the plan's own for plan events, else the repo's branch-mapped or active one from the repo config. Omitted when unknown.
+ * @property {string[]} [initiatives] Every initiative the event concerned, present only when there is more than one.
  * @property {unknown[]} checks Check results run for this event.
  * @property {'allow'|'block'|'deferred'} decision `deferred`: allowed while a still-running subagent's failing files were reported, not enforced.
  * @property {number} durationMs
@@ -109,4 +111,34 @@ export function repoName(cwd) {
  */
 export function repoFromSlug(nameWithOwner) {
   return /^[^/\s]+\/([^/\s]+)$/.exec(nameWithOwner)?.[1];
+}
+
+/**
+ * Current branch of the checkout containing `path`, read from `HEAD` without spawning git
+ * (linked worktrees and submodules, whose `.git` is a file, are followed). Undefined when
+ * detached, outside a repo, or unreadable.
+ * @param {string} path
+ * @returns {string|undefined}
+ */
+export function branchOf(path) {
+  let dir = resolve(path);
+  for (;;) {
+    const dotGit = join(dir, '.git');
+    if (existsSync(dotGit)) {
+      try {
+        let gitDir = dotGit;
+        if (!statSync(dotGit).isDirectory()) {
+          const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'));
+          if (!m) return undefined;
+          gitDir = resolve(dir, m[1].trim());
+        }
+        return /^ref:\s*refs\/heads\/(.+?)\s*$/m.exec(readFileSync(join(gitDir, 'HEAD'), 'utf8'))?.[1];
+      } catch {
+        return undefined;
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
 }

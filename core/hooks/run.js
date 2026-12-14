@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadPieces } from '../loader/index.js';
 import { appendLog, repoName } from '../log.js';
+import { initiativeOfRepo } from './initiative.js';
 import { mapEvents as coreMapEvents } from './core-adapter.js';
 import { contextHandler, defaultHandlers } from './handlers.js';
 import { DEFAULT_DEADLINE_MS } from './limits.js';
@@ -206,10 +207,15 @@ export async function runHook(hookType, payload, config = {}) {
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
     }
     const named = [...new Set((result.repos ?? []).filter((n) => typeof n === 'string' && n))];
+    // Plan events carry their plan's own initiative; others take each repo's branch-mapped or active one.
+    const given = [...new Set((result.initiatives ?? []).filter((n) => typeof n === 'string' && n))];
+    const initiatives = given.length > 0 ? given : [...new Set((named.length > 0 ? named : [repo]).map((n) => initiativeOfRepo(config.repos, n, { cwd, projectDir: config.projectDir })).filter((n) => n !== undefined))];
     log({
       event,
       repo: named[0] ?? repo,
       ...(named.length > 1 && { repos: named }),
+      ...(initiatives.length > 0 && { initiative: initiatives[0] }),
+      ...(initiatives.length > 1 && { initiatives }),
       checks: result.checks ?? [],
       decision: result.decision,
       durationMs: Math.round(performance.now() - started),

@@ -10,7 +10,7 @@ import { MIN_REVIEW_MS, remaining } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { runDod } from './dod.js';
 import { planApproved } from './plan-approved.js';
-import { loadReviews, planRepos, saveReviews, sha256, syncPlanFile } from './plan-sync.js';
+import { loadReviews, planInitiatives, planRepos, saveReviews, sha256, syncPlanFile } from './plan-sync.js';
 import { prChanged } from './pr-review.js';
 import { sessionStarted } from './session-audit.js';
 import { toAdf } from '../../practices/work-breakdown/jira-sync.js';
@@ -32,6 +32,7 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {number} [costUsd]
  * @property {string} [escalation]
  * @property {string[]} [repos] Repos the work concerned, when that differs from the repo the hook ran in (logged per event).
+ * @property {string[]} [initiatives] Initiatives the work concerned when the handler knows them (plan events: each plan's own `initiative`); otherwise run.js resolves one per repo from the repo config.
  * @property {string} [systemMessage] Shown to the user even when the event is allowed (loop-guard give-ups,
  *   work skipped at the deadline), so an escalation is never silent.
  */
@@ -107,8 +108,11 @@ function planDrafted(ctx) {
   const { planYamlPath, planPath } = ctx.data;
   const target = planYamlPath ?? (typeof planPath === 'string' ? join(dirname(planPath), 'plan.yaml') : undefined);
   if (typeof target === 'string' && target) {
-    const repos = planRepos(ctx, resolve(projectRoot(ctx), target));
+    const abs = resolve(projectRoot(ctx), target);
+    const repos = planRepos(ctx, abs);
     if (repos.length > 0) result.repos = repos;
+    const initiatives = planInitiatives([abs]);
+    if (initiatives.length > 0) result.initiatives = initiatives;
     const pending = loadPending(ctx);
     pending[planKey(ctx, target)] = 0;
     savePending(ctx, pending);
@@ -284,6 +288,8 @@ async function planClosing(ctx) {
   const result = { decision: reasons.length > 0 ? 'block' : 'allow' };
   const planned = [...new Set(paths.flatMap((k) => planRepos(ctx, k)))];
   if (planned.length > 0) result.repos = planned;
+  const initiatives = planInitiatives(paths);
+  if (initiatives.length > 0) result.initiatives = initiatives;
   if (reasons.length > 0) result.reason = reasons.join('\n\n');
   if (checks.length > 0) result.checks = checks;
   if (tokens > 0) result.tokens = tokens;
@@ -315,6 +321,8 @@ async function planWritten(ctx) {
   const result = { decision: 'allow' };
   const planned = planRepos(ctx, file);
   if (planned.length > 0) result.repos = planned;
+  const initiatives = planInitiatives([file]);
+  if (initiatives.length > 0) result.initiatives = initiatives;
   if (rv.block) result.additionalContext = rv.block.replace(/\n\n(Fix the cause and stop again|Stop again to retry[^\n]*)\.?$/, '').replace(/stop again\./g, 'before asking for approval.');
   if (rv.checks.length > 0) result.checks = rv.checks;
   if (rv.tokens > 0) result.tokens = rv.tokens;
@@ -350,6 +358,8 @@ async function taskClosing(ctx) {
   if (escalations.length > 0) result.escalation = escalations.join('; ');
   const repos = [...new Set(parts.flatMap((r) => r.repos ?? []))];
   if (repos.length > 0) result.repos = repos;
+  const initiatives = [...new Set(parts.flatMap((r) => r.initiatives ?? []))];
+  if (initiatives.length > 0) result.initiatives = initiatives;
   return result;
 }
 

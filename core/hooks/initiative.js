@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { projectRoot } from '../state.js';
+import { branchOf, repoName } from '../log.js';
 import { defaultGit } from './dod.js';
 
 /**
@@ -95,4 +96,24 @@ export function currentBranch(ctx, repos, project) {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Initiative a repo's work belongs to right now: the label mapped to its current branch, else its
+ * active one. The repo is matched by name against the per-repo config; its branch is read from
+ * `HEAD` (no git process): from `cwd` when the repo is the one the hook ran in, else from its
+ * directory under the project root. Undefined when there is no config for the repo or no label.
+ * @param {RepoInitiatives[]|undefined} repos
+ * @param {string} name Repo name as logged.
+ * @param {{cwd: string, projectDir?: string}} where
+ * @returns {string|undefined}
+ */
+export function initiativeOfRepo(repos, name, where) {
+  const cfg = (repos ?? []).find((r) => r.repo !== undefined && r.repo.toLowerCase() === name.toLowerCase() && (r.active || r.branches));
+  if (!cfg) return undefined;
+  const root = where.projectDir || where.cwd;
+  const candidates = [join(root, name), join(root, name.toLowerCase())];
+  const dir = repoName(where.cwd) === name ? where.cwd : candidates.find((d) => existsSync(d));
+  const branch = dir ? branchOf(dir) : undefined;
+  return (branch ? cfg.branches?.[branch] : undefined) ?? cfg.active;
 }

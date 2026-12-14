@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 /** Escalations listed in the Markdown report; the rest are counted only. */
 const ESCALATION_CAP = 20;
 
-const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]';
+const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>] [--initiative <label>] [--repo <name>] [--json]';
 
 /**
  * One event-log line as written by core/log.js. Optional fields are checked before use:
@@ -21,6 +21,7 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {number} [tokens]
  * @property {number} [costUsd]
  * @property {string} [initiative]
+ * @property {string[]} [initiatives] Every initiative the event concerned; when present it replaces `initiative`.
  * @property {string} [escalation]
  */
 
@@ -58,6 +59,8 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  *   not a JSON object, or without a string `event` and a parseable `ts`.
  * @property {number} filtered Valid events dropped because they are before `since`.
  * @property {string|null} since The `since` value as given, or null.
+ * @property {string|null} initiative The `initiative` filter as given, or null.
+ * @property {string|null} repo The `repo` filter as given, or null.
  * @property {{first: string, last: string}|null} period Earliest and latest `ts` kept.
  * @property {Aggregate} all Totals over every kept event.
  * @property {Aggregate[]} byEvent Sorted by count, then name.
@@ -130,6 +133,15 @@ function parseLine(line) {
 function repoKeys(e) {
   const named = Array.isArray(e.repos) ? e.repos.map(present).filter((v) => v !== null) : [];
   return named.length > 0 ? named : [present(e.repo) ?? '-'];
+}
+
+/**
+ * @param {Entry} e
+ * @returns {string[]} The initiatives the event concerned: `initiatives` when it names any, else `initiative`, else `-`.
+ */
+function initiativeKeys(e) {
+  const named = Array.isArray(e.initiatives) ? e.initiatives.map(present).filter((v) => v !== null) : [];
+  return named.length > 0 ? named : [present(e.initiative) ?? '-'];
 }
 
 /** A duration over this many milliseconds counts as slow. */
@@ -217,11 +229,13 @@ function groupBy(entries, keyOf) {
  * Lines that are not a usable event are counted in `skipped` rather than thrown.
  *
  * @param {Iterable<string>} lines Raw JSONL lines.
- * @param {{since?: string}} [options] Keep only events whose `ts` is at or after this ISO date or timestamp.
+ * @param {{since?: string, initiative?: string, repo?: string}} [options] `since`: keep only events whose `ts` is at
+ *   or after this ISO date or timestamp. `initiative` and `repo`: keep only events that concern that initiative or repo
+ *   (an event naming several matches any of them).
  * @returns {Summary}
  * @throws {RangeError} When `since` is not a parseable date.
  */
-export function summarize(lines, { since } = {}) {
+export function summarize(lines, { since, initiative, repo } = {}) {
   const sinceText = since ?? null;
   const sinceMs = sinceText === null ? null : Date.parse(sinceText);
   if (sinceMs !== null && Number.isNaN(sinceMs)) throw new RangeError(`invalid --since date: "${sinceText}"`);
@@ -235,22 +249,26 @@ export function summarize(lines, { since } = {}) {
     const entry = parseLine(line);
     if (entry === null) skipped += 1;
     else if (sinceMs !== null && Date.parse(entry.ts) < sinceMs) filtered += 1;
+    else if (initiative !== undefined && !initiativeKeys(entry).includes(initiative)) continue;
+    else if (repo !== undefined && !repoKeys(entry).includes(repo)) continue;
     else entries.push(entry);
   }
 
   const byTime = [...entries].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
-  const hasInitiatives = entries.some((e) => present(e.initiative) !== null);
+  const hasInitiatives = entries.some((e) => !initiativeKeys(e).includes('-') || initiativeKeys(e).length > 1);
 
   return {
     total: entries.length,
     skipped,
     filtered,
     since: sinceText,
+    initiative: initiative ?? null,
+    repo: repo ?? null,
     period: byTime.length === 0 ? null : { first: byTime[0].ts, last: byTime[byTime.length - 1].ts },
     all: aggregate('All events', entries),
     byEvent: groupBy(entries, (e) => e.event),
     byRepo: groupBy(entries, repoKeys),
-    byInitiative: hasInitiatives ? groupBy(entries, (e) => present(e.initiative) ?? '-') : null,
+    byInitiative: hasInitiatives ? groupBy(entries, initiativeKeys) : null,
     escalations: byTime
       .filter((e) => present(e.escalation) !== null)
       .map((e) => ({ ts: e.ts, event: e.event, text: String(e.escalation) })),
@@ -300,6 +318,8 @@ export function toMarkdown(summary) {
   out.push(`- Events: ${summary.total}`);
   out.push(`- Skipped (malformed): ${summary.skipped}`);
   if (summary.since !== null) out.push(`- Since: ${cell(summary.since)} (${summary.filtered} earlier events excluded)`);
+  if (summary.initiative !== null) out.push(`- Initiative: ${cell(summary.initiative)}`);
+  if (summary.repo !== null) out.push(`- Repo: ${cell(summary.repo)}`);
   out.push('');
 
   if (summary.total === 0) {
@@ -322,7 +342,7 @@ export function toMarkdown(summary) {
 }
 
 /**
- * CLI body. Prints the Markdown summary to stdout.
+ * CLI body. Prints the Markdown summary (or, with `--json`, the Summary object) to stdout.
  *
  * @param {string[]} argv Arguments after the script name.
  * @returns {number} Exit code: 0 on success, 1 when the log cannot be read, 2 on a usage error.
@@ -332,7 +352,7 @@ export function main(argv) {
   try {
     ({ values } = parseArgs({
       args: argv,
-      options: { log: { type: 'string' }, since: { type: 'string' } },
+      options: { log: { type: 'string' }, since: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, json: { type: 'boolean' } },
     }));
   } catch (err) {
     console.error(`${errorMessage(err)}\n${USAGE}`);
@@ -356,12 +376,12 @@ export function main(argv) {
 
   let summary;
   try {
-    summary = summarize(text.split(/\r?\n/), { since: values.since });
+    summary = summarize(text.split(/\r?\n/), { since: values.since, initiative: values.initiative, repo: values.repo });
   } catch (err) {
     console.error(`${errorMessage(err)}\n${USAGE}`);
     return 2;
   }
-  process.stdout.write(toMarkdown(summary));
+  process.stdout.write(values.json ? `${JSON.stringify(summary, null, 2)}\n` : toMarkdown(summary));
   return 0;
 }
 

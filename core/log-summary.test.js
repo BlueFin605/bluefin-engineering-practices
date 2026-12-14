@@ -265,3 +265,38 @@ describe('duration stats', () => {
     expect(json.all).toMatchObject({ medianMs: 20, p90Ms: 40000, maxMs: 40000, over30s: 1 });
   });
 });
+
+describe('initiative and repo filters', () => {
+  const line = (extra) => JSON.stringify({ ts: '2026-12-01T00:00:00Z', event: 'task.closing', decision: 'allow', durationMs: 10, ...extra });
+  const input = [
+    line({ repo: 'a', initiative: 'init-1' }),
+    line({ repo: 'b', repos: ['b', 'a'], initiative: 'init-2', initiatives: ['init-2', 'init-1'] }),
+    line({ repo: 'b', initiative: 'init-2' }),
+    line({ repo: 'b' }),
+  ];
+
+  it('--initiative keeps events concerning that initiative, including the array form', () => {
+    const s = summarize(input, { initiative: 'init-1' });
+    expect(s.total).toBe(2);
+    expect(s.initiative).toBe('init-1');
+  });
+
+  it('--repo matches an event whose repos array contains the name', () => {
+    expect(summarize(input, { repo: 'a' }).total).toBe(2);
+    expect(summarize(input, { repo: 'b' }).total).toBe(3);
+  });
+
+  it('filters combine, and the array form counts once per initiative', () => {
+    expect(summarize(input, { repo: 'a', initiative: 'init-2' }).total).toBe(1);
+    const by = Object.fromEntries(summarize(input).byInitiative.map((a) => [a.key, a.count]));
+    expect(by).toEqual({ 'init-2': 2, 'init-1': 2, '-': 1 });
+  });
+
+  it('the CLI prints the summary as JSON with --json and applies the filters', () => {
+    const r = spawnSync(process.execPath, [cli, '--log', fixture, '--repo', 'example-web', '--json'], { encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    const out = JSON.parse(r.stdout);
+    expect(out.repo).toBe('example-web');
+    expect(out.total).toBe(4);
+  });
+});

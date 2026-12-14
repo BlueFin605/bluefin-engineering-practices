@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { appendLog, repoFromSlug, repoName, repoOf } from './log.js';
+import { appendLog, branchOf, repoFromSlug, repoName, repoOf } from './log.js';
 
 let root;
 beforeEach(() => {
@@ -85,5 +85,23 @@ describe('repoFromSlug', () => {
   it('takes the repo part of owner/name', () => {
     expect(repoFromSlug('acme/widgets')).toBe('widgets');
     expect(repoFromSlug('widgets')).toBeUndefined();
+  });
+});
+
+describe('branchOf', () => {
+  it('reads HEAD of a plain checkout from a subdirectory', () => {
+    mkdirSync(join(root, 'r', '.git'), { recursive: true });
+    mkdirSync(join(root, 'r', 'src'));
+    writeFileSync(join(root, 'r', '.git', 'HEAD'), 'ref: refs/heads/feature/x\n');
+    expect(branchOf(join(root, 'r', 'src'))).toBe('feature/x');
+  });
+
+  it('follows a linked worktree to its own HEAD, and is undefined when detached or outside a repo', () => {
+    const dir = worktreeOf('main-repo', 'wt1');
+    writeFileSync(join(root, 'main-repo', '.git', 'worktrees', 'wt1', 'HEAD'), 'ref: refs/heads/fix/y\n');
+    expect(branchOf(dir)).toBe('fix/y');
+    writeFileSync(join(root, 'main-repo', '.git', 'worktrees', 'wt1', 'HEAD'), '0123456789abcdef\n');
+    expect(branchOf(dir)).toBeUndefined();
+    expect(branchOf(join(root, 'nowhere'))).toBeUndefined();
   });
 });

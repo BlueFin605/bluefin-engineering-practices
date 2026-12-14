@@ -5,7 +5,7 @@ import { createJiraClient, DEFAULT_REQUEST_TIMEOUT_MS } from '../jira/client.js'
 import { getAuthHeader } from '../jira/credential.js';
 import { projectRoot } from '../state.js';
 import { remaining } from './limits.js';
-import { planRepos, syncPlanFile } from './plan-sync.js';
+import { planInitiatives, planRepos, syncPlanFile } from './plan-sync.js';
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
 
 const BACKLOG = 'Backlog';
@@ -54,8 +54,10 @@ function planTargets(plan) {
 export async function planApproved(ctx) {
   const result = await approve(ctx);
   const rel = planLocation(ctx.data);
-  const repos = rel ? planRepos(ctx, resolve(projectRoot(ctx), rel)) : [];
-  return repos.length > 0 ? { ...result, repos } : result;
+  const abs = rel ? resolve(projectRoot(ctx), rel) : undefined;
+  const repos = abs ? planRepos(ctx, abs) : [];
+  const initiatives = abs ? planInitiatives([abs]) : [];
+  return { ...result, ...(repos.length > 0 && { repos }), ...(initiatives.length > 0 && { initiatives }) };
 }
 
 /** @param {Record<string, any>} data @returns {string|undefined} The plan.yaml path the event names or implies. */
