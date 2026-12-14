@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { loadPieces, parsePiece, renderContext, selectPieces } from './index.js';
+import { extractSection, loadPieces, parsePiece, renderContext, selectPieces } from './index.js';
 
 let root;
 beforeEach(() => {
@@ -135,5 +135,78 @@ describe('shipped definition-of-done selection', () => {
 
   it('pr.changed selects unit-tests', () => {
     expect(withCheck('pr.changed')).toEqual(['unit-tests:npm test']);
+  });
+});
+
+describe('source: frontmatter', () => {
+  const DOC = '---\ntitle: Doc\n---\n# Doc\n\nIntro.\n\n## Alpha\n\nAlpha text.\n\n```md\n## Alpha\n# not a heading\n```\n\n### Alpha sub\n\nSub text.\n\n## Beta\n\nBeta text.\n';
+  let warnings;
+  const load = (opts = {}) => loadPieces([join(root, 'pack')], { projectDir: root, onWarning: (m) => warnings.push(m), ...opts });
+  beforeEach(() => {
+    warnings = [];
+    write('docs', 'x.md', DOC);
+  });
+
+  it('injects only the named section, to the next heading of same or higher level', () => {
+    write('pack', 'a.md', piece('id: a\nevents: [x]\nsource: docs/x.md#Alpha', ''));
+    const [p] = load();
+    expect(p.body).toContain('Alpha text.');
+    expect(p.body).toContain('# not a heading'); // fenced code is part of the section
+    expect(p.body).toContain('Sub text.'); // lower-level subsection stays inside
+    expect(p.body).not.toContain('Beta text.');
+    expect(p.body).not.toContain('Intro.');
+    expect(warnings).toEqual([]);
+  });
+
+  it('uses the whole file minus frontmatter when no heading is given', () => {
+    write('pack', 'a.md', piece('id: a\nevents: [x]\nsource: docs/x.md', ''));
+    const [p] = load();
+    expect(p.body.startsWith('# Doc')).toBe(true);
+    expect(p.body).toContain('Beta text.');
+    expect(p.body).not.toContain('title: Doc');
+  });
+
+  it('appends the piece body after the sourced text', () => {
+    write('pack', 'a.md', piece('id: a\nevents: [x]\nsource: docs/x.md#Beta', 'Checker note.'));
+    expect(load()[0].body).toBe('## Beta\n\nBeta text.\n\nChecker note.');
+  });
+
+  it('missing file: warns and falls back to the own body', () => {
+    write('pack', 'a.md', piece('id: a\nevents: [x]\nsource: docs/nope.md', 'Own text.'));
+    const [p] = load();
+    expect(p.body).toBe('Own text.');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/"a".*docs\/nope\.md/);
+  });
+
+  it('missing heading: warns and falls back to the own body', () => {
+    write('pack', 'a.md', piece('id: a\nevents: [x]\nsource: docs/x.md#Gamma', 'Own text.'));
+    expect(load()[0].body).toBe('Own text.');
+    expect(warnings[0]).toMatch(/Gamma/);
+  });
+
+  it('a heading inside a code fence is not matched', () => {
+    expect(extractSection('```\n## Hidden\n```\n', 'Hidden')).toBeUndefined();
+  });
+
+  it('refuses a path outside the project root', () => {
+    writeFileSync(join(root, 'secret.md'), 'Secret.\n');
+    write('pack', 'a.md', piece('id: a\nevents: [x]\nsource: ../secret.md', 'Own text.'));
+    const [p] = load({ projectDir: join(root, 'docs') });
+    expect(p.body).toBe('Own text.');
+    expect(warnings[0]).toMatch(/outside the project root/);
+  });
+
+  it('reads a shared source file once per load', () => {
+    write('pack', 'a.md', piece('id: a\nevents: [x]\nsource: docs/x.md#Alpha', ''));
+    write('pack', 'b.md', piece('id: b\nevents: [x]\nsource: docs/x.md#Beta', ''));
+    const [a, b] = load();
+    expect(a.body).toContain('Alpha text.');
+    expect(b.body).toContain('Beta text.');
+  });
+
+  it('rejects a non-string source', () => {
+    const f = write('pack', 'bad.md', piece('id: a\nevents: [x]\nsource: 5'));
+    expect(() => load()).toThrow(f);
   });
 });

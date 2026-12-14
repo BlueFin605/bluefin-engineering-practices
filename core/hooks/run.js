@@ -217,7 +217,15 @@ export async function runHook(hookType, payload, config = {}) {
 
   /** @type {import('../loader/index.js').Piece[]|undefined} */
   let pieces;
-  const getPieces = () => (pieces ??= loadPieces([...(config.packs ?? []), ...(config.profiles ?? [])]));
+  /** @type {string[]} */
+  const pieceWarnings = [];
+  const getPieces = () => (pieces ??= loadPieces([...(config.packs ?? []), ...(config.profiles ?? [])], {
+    projectDir,
+    onWarning: (msg) => {
+      process.stderr.write(`bep: ${msg}\n`);
+      pieceWarnings.push(msg);
+    },
+  }));
 
   /** @type {HandlerResult[]} */
   const results = [];
@@ -263,6 +271,7 @@ export async function runHook(hookType, payload, config = {}) {
     });
     results.push(result);
   }
+  if (pieceWarnings.length > 0) results.push({ decision: 'allow', systemMessage: pieceWarnings.map((w) => `bep: ${w}`).join('\n') });
   // A subagent that is blocked keeps running (and keeps deferring); only a clean stop retires it.
   try {
     if (hookType === 'SubagentStop' && !results.some((r) => r.decision === 'block')) stopAgent(agentCtx, payload);

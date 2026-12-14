@@ -1,6 +1,6 @@
 # Events
 
-Neutral events raised by the hook entry scripts. Practice pieces subscribe to these by name in their `events:` frontmatter.
+Neutral events raised by the hook entry scripts. Practice pieces subscribe to these by name in their `events:` frontmatter. A piece may take its guidance text from a project file with `source: <path>[#<heading>]` (see the README piece format); every event that injects pieces, and the `pr.changed` reviewer checklist, receives the resolved text.
 
 | Event | Meaning |
 |---|---|

@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import picomatch from 'picomatch';
 import { parse as parseYaml } from 'yaml';
 
@@ -13,7 +13,9 @@ import { parse as parseYaml } from 'yaml';
  * @property {string[]} paths Glob patterns matched against repo-relative, forward-slash
  *   changed-file paths. Empty array means the piece applies regardless of changed files.
  * @property {string|undefined} check Optional shell command run by the gate.
- * @property {string} body Markdown guidance text after the frontmatter, trimmed.
+ * @property {string} body Guidance text: the text loaded from `source` (if any) followed by the piece's own
+ *   markdown after the frontmatter, trimmed. After `loadPieces` this is the resolved text every consumer uses.
+ * @property {string} [source] Raw `source: <path>[#<heading>]` frontmatter value, when set.
  * @property {string} file Path of the source file (as discovered from the dir passed to loadPieces).
  */
 
@@ -73,14 +75,108 @@ export function parsePiece(text, file) {
   if (fm.check !== undefined && (typeof fm.check !== 'string' || fm.check.trim() === '')) {
     throw fail('"check" must be a non-empty string');
   }
+  if (fm.source !== undefined && (typeof fm.source !== 'string' || fm.source.split('#')[0].trim() === '')) {
+    throw fail('"source" must be a string of the form <path>[#<heading>]');
+  }
   return {
     id: fm.id.trim(),
     events: fm.events,
     paths: fm.paths ?? [],
     check: fm.check,
     body: (m[2] ?? '').trim(),
+    ...(fm.source !== undefined && { source: fm.source.trim() }),
     file,
   };
+}
+
+const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * Drop a leading YAML frontmatter block.
+ * @param {string} text
+ * @returns {string}
+ */
+function stripFrontmatter(text) {
+  const t = text.replace(/^\uFEFF/, '');
+  const m = FRONTMATTER.exec(t);
+  return m ? (m[2] ?? '') : t;
+}
+
+/**
+ * The section of `text` that starts at the first heading whose trimmed text equals `heading` exactly
+ * (case-sensitive, any level) and runs to the next heading of the same or a higher level (or the end).
+ * The heading line is included. Headings inside fenced code blocks are ignored.
+ * @param {string} text
+ * @param {string} heading
+ * @returns {string|undefined} undefined when no heading matches
+ */
+export function extractSection(text, heading) {
+  const lines = text.split(/\r?\n/);
+  const want = heading.trim();
+  let fence = null;
+  let start = -1;
+  let level = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const f = FENCE.exec(lines[i]);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (f) {
+      fence = f[1];
+      continue;
+    }
+    const h = HEADING.exec(lines[i]);
+    if (!h) continue;
+    if (start < 0) {
+      if (h[2].trim() === want) {
+        start = i;
+        level = h[1].length;
+      }
+    } else if (h[1].length <= level) {
+      return lines.slice(start, i).join('\n').trim();
+    }
+  }
+  return start < 0 ? undefined : lines.slice(start).join('\n').trim();
+}
+
+/**
+ * Resolve a piece's `source` to text. Never throws: a missing file or heading, or a path outside
+ * the project root, reports through `warn` and yields undefined.
+ * @param {Piece} piece
+ * @param {string} root Project root `source` paths are relative to.
+ * @param {Map<string, string|null>} cache Per-load file cache (null = unreadable).
+ * @param {(msg: string) => void} warn
+ * @returns {string|undefined}
+ */
+function resolveSource(piece, root, cache, warn) {
+  const raw = /** @type {string} */ (piece.source);
+  const hash = raw.indexOf('#');
+  const path = (hash < 0 ? raw : raw.slice(0, hash)).trim();
+  const heading = hash < 0 ? undefined : raw.slice(hash + 1).trim();
+  const miss = (why) => {
+    warn(`piece "${piece.id}": source ${path} ${why}; using the piece's own text`);
+    return undefined;
+  };
+  const abs = resolve(root, path);
+  const rel = relative(root, abs);
+  if (isAbsolute(path) || rel === '' || rel.startsWith('..') || isAbsolute(rel)) return miss('is outside the project root');
+  let text = cache.get(abs);
+  if (text === undefined) {
+    try {
+      const real = relative(realpathSync(root), realpathSync(abs));
+      if (real.startsWith('..') || isAbsolute(real)) return miss('is outside the project root');
+      text = stripFrontmatter(readFileSync(abs, 'utf8'));
+    } catch {
+      text = null;
+    }
+    cache.set(abs, text);
+  }
+  if (text === null) return miss('could not be read');
+  if (heading === undefined || heading === '') return text.trim();
+  const section = extractSection(text, heading);
+  return section === undefined ? miss(`has no heading "${heading}"`) : section;
 }
 
 /**
@@ -101,13 +197,18 @@ function findMarkdown(dir) {
  * Load every `*.md` piece under the given directories (recursive, in order).
  * Markdown files that do not start with a `---` frontmatter block are skipped.
  * Missing directories are skipped. A malformed piece or a duplicate id throws.
+ * A piece with `source: <path>[#<heading>]` has its `body` resolved here, once, so every consumer sees
+ * the sourced text followed by the piece's own text. A bad source warns and falls back to the own text.
  * @param {string[]} dirs
+ * @param {{projectDir?: string, onWarning?: (msg: string) => void}} [opts] `projectDir` anchors `source` paths (default cwd).
  * @returns {Piece[]}
  */
-export function loadPieces(dirs) {
+export function loadPieces(dirs, { projectDir = process.cwd(), onWarning = (m) => process.stderr.write(`bep: ${m}\n`) } = {}) {
   /** @type {Piece[]} */
   const pieces = [];
   const seen = new Map();
+  const root = resolve(projectDir);
+  const cache = new Map();
   for (const dir of dirs) {
     let files;
     try {
@@ -125,6 +226,10 @@ export function loadPieces(dirs) {
         throw new Error(`Duplicate piece id "${piece.id}" in ${file} (already defined in ${seen.get(piece.id)})`);
       }
       seen.set(piece.id, file);
+      if (piece.source !== undefined) {
+        const sourced = resolveSource(piece, root, cache, onWarning);
+        if (sourced !== undefined) piece.body = [sourced, piece.body].filter(Boolean).join('\n\n');
+      }
       pieces.push(piece);
     }
   }

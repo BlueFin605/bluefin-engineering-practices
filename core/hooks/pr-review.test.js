@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defaultHandlers } from './handlers.js';
+import { loadPieces } from '../loader/index.js';
 import { runHook } from './run.js';
 
 const URL = 'https://github.com/acme/widgets/pull/42';
@@ -163,6 +164,19 @@ describe('pr.changed handler', () => {
     expect(gh.comments[0].pr).toBe('42');
     expect(gh.comments[0].body).toContain('Code review of PR #42: PASS');
     expect(r.tokens).toBe(900);
+  });
+
+  it('puts text loaded from a piece source into the reviewer checklist', async () => {
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    mkdirSync(join(root, 'pack'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'rules.md'), '# Rules\n\n## Naming\n\nUse kebab-case file names.\n\n## Other\n\nUnrelated.\n');
+    writeFileSync(join(root, 'pack', 'naming.md'), '---\nid: naming\nevents: [pr.changed]\nsource: docs/rules.md#Naming\n---\n');
+    const pieces = loadPieces([join(root, 'pack')], { projectDir: root });
+    const rv = reviewer(PASS);
+    await prChanged(mockGh(), rv, { pieces });
+    expect(rv.seen.input.checklist).toContain('## Practice: naming');
+    expect(rv.seen.input.checklist).toContain('Use kebab-case file names.');
+    expect(rv.seen.input.checklist).not.toContain('Unrelated.');
   });
 
   it('passes the repo name and visibility from gh repo view to the reviewer', async () => {

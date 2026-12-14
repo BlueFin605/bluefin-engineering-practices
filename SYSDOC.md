@@ -51,7 +51,7 @@ Eight neutral events (a subagent's stop raises `task.closing` scoped to that sub
 
 ## Loader
 
-Pieces are markdown files with YAML frontmatter (`id`, `events`, optional `paths` and `check`), found recursively under each pack and profile directory. Malformed pieces fail loudly with the file name. Selection is by event, then by glob match against repo-relative changed files; a piece with no `paths` always matches. Pieces load lazily, once per run, so a no-change Stop costs nothing.
+Pieces are markdown files with YAML frontmatter (`id`, `events`, optional `paths`, `check` and `source`), found recursively under each pack and profile directory. Malformed pieces fail loudly with the file name. Selection is by event, then by glob match against repo-relative changed files; a piece with no `paths` always matches. `source: <path>[#<heading>]` makes the loader replace the piece's `body` with text read from a project file (a section, or the whole file minus frontmatter), followed by the piece's own text; it is resolved once in `loadPieces`, with one read per file per load, so event injection and the reviewer checklist both get it. A missing file or heading, or a path outside the project root, warns (stderr and a `systemMessage`) and keeps the own text. Pieces load lazily, once per run, so a no-change Stop costs nothing.
 
 ## Gates
 

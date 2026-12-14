@@ -164,6 +164,8 @@ Changed code passes the project's linter before work is called done.
 | `paths` | no | Globs matched against changed files. Omitted means the piece applies whatever changed. |
 | `check` | no | Shell command. Exit code 0 passes. Run in the nearest directory holding a `package.json` or `*.csproj`. |
 
+| `source` | no | `<path>[#<heading>]`: load the guidance text from a markdown file, path relative to the project root (a path outside it is refused). `#<heading>` selects the section from the first heading whose text equals it exactly (after trimming; case-sensitive; headings in fenced code blocks ignored) to the next heading of the same or higher level; without it the whole file minus its frontmatter is used. The piece's own body, if any, follows the sourced text. A missing file or heading logs a warning, shows a `systemMessage` naming the piece and path, and falls back to the piece's own body. |
+
 A piece with no `check` is guidance only. For `pr.changed`, text-only pieces become items in the reviewer's checklist.
 
 ## Events
