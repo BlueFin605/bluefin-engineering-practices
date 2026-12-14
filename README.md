@@ -4,10 +4,10 @@ AI-focused engineering practices, plus the hooks and adapters that load and enfo
 
 ## What you get
 
-- **Definition-of-Done gate.** On `Stop`, changed files select the matching practices, their checks run, and the agent cannot end its turn while one fails. A branch rule blocks commits on `master`/`main` that are not on origin.
+- **Definition-of-Done gate.** On `Stop`, the files the session edited select the matching practices and their fast checks (lint) run; the agent cannot end its turn while one fails. Dirty files from other sessions or unrelated packages are ignored. A branch rule blocks commits on `master`/`main` that are not on origin. The slow checks (unit tests) run later, on the pull request.
 - **Work-breakdown practice.** The agent writes a machine-readable `plan.yaml` (epic, stories, tasks). The format is validated, synced to Jira, and reviewed by an LLM reviewer.
-- **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run and the diff is reviewed against a checklist; the reviewer is told the repository's visibility (public, private, or unknown, treated as public) so public-only rules apply correctly; the verdict is posted as one PR comment.
-- **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report. A block or escalation line also carries a short `reason` (first 300 characters), and a reviewer check lists up to 5 must-fix findings (`mustFixFindings`, messages cut to 200 characters, with the `itemId` when the reviewer gave one; a `confirmation` object appears when a single-item failure was re-run). Each line's `repo` is the repo the event was about (a worktree resolves to its main repo); an event that concerned several repos also carries a `repos` array and counts once in each under "By repo". Each line also carries the `initiative` the event belonged to (a plan event's own; otherwise the repo's branch-mapped or active initiative from `--repo-config-dir`), with an `initiatives` array when there is more than one; it is omitted when unknown.
+- **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run (the lint checks again, plus the unit tests) and the diff is reviewed against a checklist; the reviewer is told the repository's visibility (public, private, or unknown, treated as public) so public-only rules apply correctly; the verdict is posted as one PR comment.
+- **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report. Each line also carries `contextChars` (characters of practice text the event injected) when it injected any. A block or escalation line also carries a short `reason` (first 300 characters), and a reviewer check lists up to 5 must-fix findings (`mustFixFindings`, messages cut to 200 characters, with the `itemId` when the reviewer gave one; a `confirmation` object appears when a single-item failure was re-run). Each line's `repo` is the repo the event was about (a worktree resolves to its main repo); an event that concerned several repos also carries a `repos` array and counts once in each under "By repo". Each line also carries the `initiative` the event belonged to (a plan event's own; otherwise the repo's branch-mapped or active initiative from `--repo-config-dir`), with an `initiatives` array when there is more than one; it is omitted when unknown.
 
 ## Requirements
 
@@ -167,8 +167,12 @@ A piece with no `check` is guidance only. For `pr.changed`, text-only pieces bec
 | `plan.approved` | A human approved the plan; its tickets move to `Ready`. |
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs. |
 | `pr.changed` | A pull request was opened or its branch was pushed; checks and review re-run. |
+| `plan.written` | A pending `plan.yaml` was written or edited; it is validated, synced and reviewed at once. |
+| `session.started` | A session started, resumed, cleared or compacted; pieces with a `check` run as a repository audit (at most once per repo per 24 hours, never blocking). |
+| `push.requested` | The agent is about to run `git push`; a push to a branch whose PR has already merged is denied. |
+| `work.scoped` | An AI-DLC intent was created or its repos changed; advisory check that its description does not name a repo outside its scope. |
 
-The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash call running `git push` becomes `push.requested`, which is denied when the branch's PR has already merged (see `pre-tool-use.js` above). Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events and `work.scoped` (an advisory warning when an intent's description names a submodule outside its scoped repos): pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
+The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash call running `git push` becomes `push.requested`, which is denied when the branch's PR has already merged (`core/hooks/pre-tool-use.js`, registered under `PreToolUse` above). Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events and `work.scoped`: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
 
 ## Failure behavior
 

@@ -1,4 +1,4 @@
-# Events (phase 1)
+# Events
 
 Neutral events raised by the hook entry scripts. Practice pieces subscribe to these by name in their `events:` frontmatter.
 
@@ -6,7 +6,8 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 |---|---|
 | `plan.drafted` | A work plan has been written or changed and needs its format check, sync and review. |
 | `plan.approved` | A human approved the plan; its tickets can move to `Ready`. |
-| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule). |
+| `plan.written` | A pending `plan.yaml` was written or edited (`PostToolUse`); it is validated, synced and reviewed at once. |
+| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule) on the files this session edited. |
 | `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit; it never blocks. |
 | `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
 | `work.scoped` | An AI-DLC intent was created or its repo set changed (`{recordDir, repos, description}`); advisory scope check. |
@@ -20,7 +21,7 @@ Once `plan.yaml` is valid, `task.closing` syncs it to Jira and then reviews it. 
 
 Hook state and relative event paths are anchored to the project directory: `CLAUDE_PROJECT_DIR` when set, else the payload `cwd`. A `cd` into a submodule therefore does not move state or narrow the Definition-of-Done scan. State files are written atomically (`core/state.js`).
 
-The Definition-of-Done gate runs on every Stop, so it starts cheap: one `git status --porcelain=v2 --branch` per repo (submodules found from `.gitmodules`), fingerprinted with the mtime and size of each listed file. When that matches the last clean run, it allows without the branch diff or hashing any file. The AI-DLC adapter likewise skips audit shards not modified since its cursor.
+The Stop gate is session-scoped: when the session's edited files are tracked it considers only those (falling back to every changed file when none are tracked), and caches passes per package. The slow checks are not part of it: `pr.changed` re-runs the checks over the whole PR and adds the unit tests (see below). The gate runs on every Stop, so it starts cheap: one `git status --porcelain=v2 --branch` per repo (submodules found from `.gitmodules`), fingerprinted with the mtime and size of each listed file. When that matches the last clean run, it allows without the branch diff or hashing any file. The AI-DLC adapter likewise skips audit shards not modified since its cursor.
 
 ## Time limits
 

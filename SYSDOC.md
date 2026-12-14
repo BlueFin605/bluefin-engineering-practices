@@ -6,7 +6,7 @@ Practices as markdown pieces, plus the Claude Code hooks that load and enforce t
 
 ```mermaid
 flowchart LR
-    CC["Claude Code hook<br/>Stop / PreToolUse / PostToolUse"] --> CLI["hooks/cli.js<br/>config + stdin"]
+    CC["Claude Code hook<br/>SessionStart / PreToolUse / PostToolUse<br/>SubagentStart / SubagentStop / Stop"] --> CLI["hooks/cli.js<br/>config + stdin"]
     CLI --> RUN["hooks/run.js<br/>runHook"]
     RUN --> AD["adapters<br/>payload to events"]
     AD --> H["handlers<br/>one per event"]
@@ -20,7 +20,7 @@ flowchart LR
 | Path | Role |
 |---|---|
 | `core/context-size.js` | Generic context-size measurer: tokens (API count, else chars / 4) for files, globs, `@` import chains and skill descriptions, grouped. |
-| `core/hooks/stop.js`, `post-tool-use.js`, `pre-tool-use.js` | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
+| `core/hooks/stop.js`, `post-tool-use.js`, `pre-tool-use.js` (plus the session and subagent scripts below) | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
 | `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. |
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
 | `core/hooks/core-adapter.js` | Built-in adapter: `SessionStart` to `session.started`; `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`; `PreToolUse` `git push` to `push.requested`. |
@@ -39,13 +39,13 @@ flowchart LR
 | `core/reviewer.js` | One `claude -p` run per review, structured output. |
 | `core/jira/` | Small Jira REST client and credential lookup. |
 | `core/state.js` | Atomic JSON state files (temp file plus rename), since hooks may run in parallel. |
-| `core/log.js`, `log-summary.js` | JSONL event log and its Markdown report. |
+| `core/log.js`, `log-summary.js`, `log-tag.js` | JSONL event log, its Markdown report, and the CLI that tags a logged block as a false or true positive (appends a `tag` line; the report joins tags to blocks by `ts`). |
 | `adapters/aidlc/` | Optional adapter for the AI-DLC workflow (see its README). |
 | `practices/` | The pieces: `definition-of-done/`, `work-breakdown/` (plus validator, schema, Jira sync). |
 
 ## Events
 
-Six neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `plan.drafted`, `plan.written`, `plan.approved`, `task.closing`, `pr.changed`, `push.requested`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
+Seven neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `session.started`, `plan.drafted`, `plan.written`, `plan.approved`, `task.closing`, `pr.changed`, `push.requested`; the AI-DLC adapter adds `work.scoped`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
 
 ## Loader
 
@@ -58,6 +58,8 @@ Pieces are markdown files with YAML frontmatter (`id`, `events`, optional `paths
 **Session scoping.** When the session has tracked files (`sessionFiles(ctx)`, see below), the gate only considers changed files the session edited; unrelated dirty files and packages are ignored, and the branch rule only looks at repos holding a session file. With no tracked files (hook installed mid-session, no `session_id`) it falls back to every changed file. `pr.changed` never scopes: it uses the PR's full file list and its own `dod-pr.json`.
 
 **Per-package cache.** In scoped mode a pass is cached per package and check in `.bep/dod.json` under `packages`: key `<package dir relative to the top repo>\0<piece id>` (a piece with no `paths` is the unit `.`), value the sha256 of that unit's changed-file contents plus the check. Only units whose hash changed run; passes are saved even when a sibling fails, failed or deadline-skipped units are never cached, and the map is capped at 200 entries. The cheap whole-tree fingerprint still short-circuits a repeat Stop (it also covers the session's file list). Stop's repo scan is made once in `runHook` and passed to the gate as `ctx.scans`.
+
+**Stop versus PR check.** Stop (`task.closing`) is the fast, per-turn gate: session-scoped, lint only, never `npm test`. The pull-request check (`pr.changed`) is the slow one: it re-runs the `task.closing` checks over the PR's full file list, then runs the `pr.changed` pieces that carry a check (unit tests), then the review. Both record a failure and block; a failing check does not stop the review from running.
 
 Loop guards: consecutive identical blocks are counted per concern (Definition of Done, pending plans, PR); on the third while `stop_hook_active`, the gate allows and records an escalation naming `escalateTo`.
 
