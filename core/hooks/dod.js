@@ -39,9 +39,12 @@ const OUTPUT_LINES = 40;
 const DEFAULT_ESCALATE_TO = 'ask the human owner';
 const PROTECTED_BRANCHES = ['master', 'main'];
 
+/** Upper bound on one git call, so a hung git cannot stall a hook. */
+const GIT_TIMEOUT_MS = 30_000;
+
 /** @type {GitRunner} */
 export const defaultGit = (args, cwd) =>
-  execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 
 const slash = (/** @type {string} */ p) => p.replace(/\\/g, '/');
 

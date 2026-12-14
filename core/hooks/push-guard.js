@@ -49,8 +49,8 @@ export function pushRequested(ctx) {
   try {
     const branches = pushedBranches(Array.isArray(ctx.data.refs) ? ctx.data.refs : [], dir, ctx.git ?? defaultGit);
     for (const branch of branches) {
-      const prs = JSON.parse(execWithRetry(exec, 'gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'state,number'], dir, ctx))
-        .filter((/** @type {any} */ p) => Number.isInteger(p?.number));
+      const prs = JSON.parse(execWithRetry(exec, 'gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'state,number,isCrossRepository'], dir, ctx))
+        .filter((/** @type {any} */ p) => Number.isInteger(p?.number) && p.isCrossRepository !== true); // a fork PR can share the branch name
       if (prs.some((/** @type {any} */ p) => p.state === 'OPEN')) continue;
       const merged = prs.filter((/** @type {any} */ p) => p.state === 'MERGED').map((/** @type {any} */ p) => p.number);
       if (merged.length > 0) {

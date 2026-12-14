@@ -50,8 +50,14 @@ describe('push guard decisions', () => {
   it('denies a push to a branch whose PR is merged and none is open', async () => {
     const exec = gh(JSON.stringify([{ number: 3, state: 'MERGED' }, { number: 7, state: 'MERGED' }]));
     const { output } = await run('git push origin feature/x', exec);
-    expect(exec).toHaveBeenCalledWith('gh', ['pr', 'list', '--head', 'feature/x', '--state', 'all', '--json', 'state,number'], expect.objectContaining({ cwd: CWD }));
+    expect(exec).toHaveBeenCalledWith('gh', ['pr', 'list', '--head', 'feature/x', '--state', 'all', '--json', 'state,number,isCrossRepository'], expect.objectContaining({ cwd: CWD }));
     expect(output).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'PR #7 for this branch is already merged; start a new branch from the default branch.' } });
+  });
+  it('ignores merged fork PRs that share the branch name', async () => {
+    const forkOnly = JSON.stringify([{ number: 4, state: 'MERGED', isCrossRepository: true }]);
+    expect((await run('git push origin master', gh(forkOnly))).output).toBeNull();
+    const mixed = JSON.stringify([{ number: 4, state: 'MERGED', isCrossRepository: true }, { number: 2, state: 'MERGED', isCrossRepository: false }]);
+    expect((await run('git push origin master', gh(mixed))).output.hookSpecificOutput.permissionDecision).toBe('deny');
   });
   it('resolves the current branch for a bare git push', async () => {
     const exec = gh(JSON.stringify([{ number: 5, state: 'MERGED' }]));
