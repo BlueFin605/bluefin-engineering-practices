@@ -30,7 +30,7 @@ function mockJira({ failComment = false, failCreate = false } = {}) {
     const body = init.body ? JSON.parse(init.body) : undefined;
     calls.push({ method: init.method, path, body });
     const reply = (status, data) => ({ ok: status < 400, status, text: async () => (data ? JSON.stringify(data) : '') });
-    if (/\/comment$/.test(path)) return failComment ? reply(500, { errorMessages: ['down'] }) : reply(201, { id: '1' });
+    if (/\/comment$/.test(path)) return failComment ? reply(500, { errorMessages: ['down'] }) : reply(201, { id: '10360' });
     if (init.method === 'POST') return failCreate ? reply(400, { errorMessages: ['bad'] }) : reply(201, { key: `BEP-${n++}` });
     return reply(204);
   };
@@ -197,6 +197,26 @@ describe('plan review in task.closing', () => {
     expect(r.decision).toBe('allow');
     expect(r.escalation).toContain('could not post the plan review comment on BEP-100');
     expect(pending()).toEqual({});
+  });
+
+  it('returns a systemMessage when the comment cannot be posted, and logs the failed check', async () => {
+    const r = await stop(reviewer(PASS).fn, mockJira({ failComment: true }));
+    expect(r.systemMessage).toContain('could not post the plan review comment on BEP-100');
+    expect(r.checks).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'plan-comment', ok: false, issue: 'BEP-100' })]));
+  });
+
+  it('logs the created comment id on success and sends no systemMessage', async () => {
+    const r = await stop(reviewer(PASS).fn, mockJira());
+    expect(r.checks).toEqual(expect.arrayContaining([{ name: 'plan-comment', ok: true, issue: 'BEP-100', commentId: '10360' }]));
+    expect(r.systemMessage).toBeUndefined();
+  });
+
+  it('puts each finding item in the posted comment body', async () => {
+    const jira = mockJira();
+    await stop(reviewer(FAIL).fn, jira);
+    const body = JSON.stringify(comments(jira)[0].body);
+    expect(body).toContain('[acceptance] AC is vague');
+    expect(body).toContain('[docs] add a docs task');
   });
 
   it('passes the spec named by plan.spec to the reviewer when it exists', async () => {

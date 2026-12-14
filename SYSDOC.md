@@ -23,7 +23,7 @@ flowchart LR
 | `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. |
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
 | `core/hooks/core-adapter.js` | Built-in adapter: `SessionStart` to `session.started`; `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
-| `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). |
+| `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). The plan review posts its verdict on the Epic (findings as `[item] message`); the created comment id is logged as a `plan-comment` check, and a failed post is returned as a `systemMessage` on both the Stop and `plan.written` paths. |
 | `core/hooks/dod.js` | Definition-of-Done gate: change detection, session scoping, per-package cache, branch rule, loop guard. |
 | `core/hooks/agents.js`, `subagent-start.js`, `subagent-stop.js` | Running-subagent registry (`agents.json`) and the `SubagentStart`/`SubagentStop` entry scripts. |
 | `core/hooks/session-start.js`, `session-audit.js` | `SessionStart` entry script and the `session.started` handler: per-repo audit (at most once per 24 h, `repo-audit.json`), never blocks; `auditAdvisory` feeds the `pr.changed` comment. |

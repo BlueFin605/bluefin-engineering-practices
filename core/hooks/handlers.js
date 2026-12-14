@@ -129,7 +129,7 @@ function formatFindings(findings, pass) {
  * plan.yaml and post the verdict on its Epic.
  * @param {HandlerContext} ctx
  * @param {string} file Absolute plan.yaml path.
- * @returns {Promise<{block?: string, escalations: string[], tokens: number, costUsd: number, checks: unknown[]}>}
+ * @returns {Promise<{block?: string, escalations: string[], tokens: number, costUsd: number, checks: unknown[], messages: string[]}>}
  */
 async function reviewPlanFile(ctx, file) {
   const path = display(ctx, file);
@@ -137,8 +137,8 @@ async function reviewPlanFile(ctx, file) {
   const escalations = [];
   /** @type {unknown[]} */
   const checks = [];
-  /** @type {{escalations: string[], tokens: number, costUsd: number, checks: unknown[], block?: string, deferred?: boolean}} */
-  const out = { escalations, tokens: 0, costUsd: 0, checks };
+  /** @type {{escalations: string[], tokens: number, costUsd: number, checks: unknown[], messages: string[], block?: string, deferred?: boolean}} */
+  const out = { escalations, tokens: 0, costUsd: 0, checks, messages: /** @type {string[]} */ ([]) };
   const jira = ctx.jira?.site && ctx.jira.credential ? ctx.jira : undefined;
   const defer = (/** @type {string} */ step) => {
     escalations.push(`${step} of ${path} deferred: the hook deadline was reached; it runs on the next stop`);
@@ -207,9 +207,13 @@ async function reviewPlanFile(ctx, file) {
   if (jira && typeof epicKey === 'string') {
     try {
       const client = createJiraClient({ site: jira.site, fetch: jira.fetch, getAuth: jira.getAuth ?? (() => getAuthHeader(jira.credential)) });
-      await client.addComment(epicKey, toAdf(text));
+      const created = await client.addComment(epicKey, toAdf(text));
+      checks.push({ name: 'plan-comment', ok: true, issue: epicKey, commentId: created?.id });
     } catch (err) {
-      escalations.push(`could not post the plan review comment on ${epicKey}: ${err instanceof Error ? err.message : err}`);
+      const why = `could not post the plan review comment on ${epicKey}: ${err instanceof Error ? err.message : err}`;
+      escalations.push(why);
+      out.messages.push(why);
+      checks.push({ name: 'plan-comment', ok: false, issue: epicKey, error: err instanceof Error ? err.message : String(err) });
     }
   }
   if (!pass) return { ...out, block: `Plan review found must-fix problems in ${path}:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix plan.yaml and stop again.\n\n${text}` };
@@ -257,6 +261,7 @@ async function planClosing(ctx) {
       const rv = await reviewPlanFile(ctx, key);
       escalations.push(...rv.escalations);
       checks.push(...rv.checks);
+      messages.push(...rv.messages);
       tokens += rv.tokens;
       costUsd += rv.costUsd;
       if (rv.deferred) {
@@ -306,8 +311,8 @@ async function planWritten(ctx) {
   if (rv.tokens > 0) result.tokens = rv.tokens;
   if (rv.costUsd > 0) result.costUsd = rv.costUsd;
   if (rv.escalations.length > 0) result.escalation = rv.escalations.join('; ');
-  const deferred = rv.escalations.filter((e) => e.includes('deferred'));
-  if (deferred.length > 0) result.systemMessage = deferred.join('\n');
+  const notes = [...rv.escalations.filter((e) => e.includes('deferred')), ...rv.messages];
+  if (notes.length > 0) result.systemMessage = notes.join('\n');
   return result;
 }
 

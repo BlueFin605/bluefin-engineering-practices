@@ -22,14 +22,14 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(cwd, { recursive: true, force: true }));
 
-function mockJira() {
+function mockJira({ failComment = false } = {}) {
   const calls = [];
   let n = 100;
   const fetch = async (url, init) => {
     const path = new URL(url).pathname;
     calls.push({ method: init.method, path });
     const reply = (status, data) => ({ ok: status < 400, status, text: async () => (data ? JSON.stringify(data) : '') });
-    if (/\/comment$/.test(path)) return reply(201, { id: '1' });
+    if (/\/comment$/.test(path)) return failComment ? reply(500, { errorMessages: ['down'] }) : reply(201, { id: '10360' });
     if (init.method === 'POST') return reply(201, { key: `BEP-${n++}` });
     return reply(204);
   };
@@ -93,6 +93,16 @@ describe('plan.written handler (PostToolUse)', () => {
     const out = await run(`${cwd}/${PLAN}`, jira, async () => FAIL);
     expect(out.output.decision).toBeUndefined();
     expect(out.output.hookSpecificOutput.additionalContext).toContain('AC is vague');
+  });
+
+  it('a failed comment post comes back as a systemMessage; success logs the comment id', async () => {
+    const bad = await run(`${cwd}/${PLAN}`, mockJira({ failComment: true }));
+    expect(bad.output.systemMessage).toContain('could not post the plan review comment');
+    writeFileSync(join(cwd, PLAN), validPlan);
+    rmSync(join(cwd, '.bep', 'reviews.json'), { force: true });
+    const ok = await defaultHandlers['plan.written']({ ...ctxOf(`${cwd}/${PLAN}`), jira: { site: 'https://x.atlassian.net', credential: 'c', getAuth: () => 'Basic zzz', fetch: mockJira().fetch }, review: async () => PASS });
+    expect(ok.checks).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'plan-comment', ok: true, commentId: '10360' })]));
+    expect(ok.systemMessage).toBeUndefined();
   });
 
   it('ignores a plan.yaml that is not pending', async () => {
