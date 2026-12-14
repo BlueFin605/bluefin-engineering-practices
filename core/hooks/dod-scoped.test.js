@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultHandlers } from './handlers.js';
 import { MAX_DOD_ATTEMPTS } from './dod.js';
-import { recordEdit } from './session-files.js';
+import { recordEdit, recordSnapshot } from './session-files.js';
 
 vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
 
@@ -116,7 +116,7 @@ describe('Stop gate scoped to the session', () => {
     expect(last.escalation).toContain('still failing');
   });
 
-  it('falls back to every changed file when the session has no tracked files', async () => {
+  it('falls back to every changed file when the session has no edits and no baseline', async () => {
     write('pkgA/a.js', 'x\n');
     write('pkgB/b.js', 'y\n');
     await stop([piece(rec())]); // session s1 has no recorded edits
@@ -124,6 +124,15 @@ describe('Stop gate scoped to the session', () => {
     rmSync(counter);
     await stop([piece(rec())], { session: undefined }); // no session id at all
     expect(ran()).toEqual([]); // unchanged since the last pass
+  });
+
+  it('a baseline with no edits does not gate other sessions\' dirty files', async () => {
+    recordSnapshot({ cwd: work, stateDir: state }, [], Date.now(), 's1'); // session start: clean tree
+    write('pkgA/a.js', 'x\n');
+    write('pkgB/b.js', 'y\n'); // dirty from elsewhere
+    const r = await stop([piece(rec())]);
+    expect(r.decision).toBe('allow');
+    expect(ran()).toEqual([]);
   });
 
   it('allows when the session edited nothing that is still changed', async () => {

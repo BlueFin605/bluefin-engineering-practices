@@ -6,7 +6,7 @@ import { initiativeOfRepo } from './initiative.js';
 import { mapEvents as coreMapEvents } from './core-adapter.js';
 import { contextHandler, defaultHandlers } from './handlers.js';
 import { DEFAULT_DEADLINE_MS } from './limits.js';
-import { readJson, writeJsonAtomic } from '../state.js';
+import { projectRoot, readJson, writeJsonAtomic } from '../state.js';
 import { defaultGit, scanRepos } from './dod.js';
 import { startAgent, stopAgent } from './agents.js';
 import { finalizeSession, hasBaseline, recordEdit, recordSnapshot, takeSnapshot } from './session-files.js';
@@ -132,7 +132,7 @@ function trackSessionFiles(hookType, payload, ctx, git) {
     if (hookType === 'PostToolUse') recordEdit(ctx, payload);
     const first = !hasBaseline(ctx);
     if (!first && hookType !== 'Stop') return undefined;
-    const scans = scanRepos(git, ctx.cwd);
+    const scans = scanRepos(git, projectRoot(ctx));
     if (!scans) return undefined;
     const dirty = takeSnapshot(scans);
     if (first) recordSnapshot(ctx, dirty);

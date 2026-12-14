@@ -8,7 +8,7 @@ import { matchFiles, selectPieces } from '../loader/index.js';
 import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { runningAgents } from './agents.js';
-import { sessionFileEntries } from './session-files.js';
+import { hasBaseline, sessionFileEntries } from './session-files.js';
 
 /**
  * Definition-of-Done gate for `task.closing`: detect changes across the top repo and its
@@ -400,7 +400,9 @@ async function runDodGate(ctx, opts, touched) {
   const running = runningAgents(ctx);
   const own = entries.filter((e) => !(e.agentId && running.has(e.agentId))).map((e) => e.file);
   const away = entries.filter((e) => e.agentId && running.has(e.agentId));
-  const result = await runDodCore(ctx, opts, own, entries.length > 0, touched);
+  // A baseline means the session is tracked even with no edits: a chat-only session gates nothing
+  // rather than other sessions' dirty files. The whole tree is only for a session with no id or baseline.
+  const result = await runDodCore(ctx, opts, own, entries.length > 0 || hasBaseline(ctx), touched);
   if (away.length === 0 || result.decision === 'block') return result;
   const advice = await adviseDeferred(ctx, opts, away);
   if (!advice) return result;
@@ -447,7 +449,7 @@ async function adviseDeferred(ctx, opts, away) {
  * @param {import('./handlers.js').HandlerContext & {git?: GitRunner, escalateTo?: string, checkTimeoutMs?: number}} ctx
  * @param {{event?: string, stateFile?: string, repo?: {dir: string, files: string[]}}} opts
  * @param {string[]} session Absolute paths the gate is scoped to (empty with `tracked`: nothing of this agent's own).
- * @param {boolean} tracked Whether the session has tracked files at all; with none, the whole changed tree is gated.
+ * @param {boolean} tracked Whether the session is tracked (has edits or a baseline); otherwise the whole changed tree is gated.
  * @param {string[]} touched Filled with the name of every repo that had files to gate.
  * @returns {Promise<DodOutcome>}
  */
@@ -460,8 +462,8 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
     let repos;
     /** @type {string|undefined} */
     let fp;
-    // Session scoping: only this session's own files are gated. No tracked files (hook installed
-    // mid-session, no session id) means the whole changed tree, as before. Not used for a PR.
+    // Session scoping: only this session's own files are gated. A session with neither edits nor a
+    // baseline (hook installed mid-session, no session id) gets the whole changed tree. Not used for a PR.
     const scoped = !opts.repo && tracked;
     if (opts.repo) {
       const root = resolve(git(['rev-parse', '--show-toplevel'], opts.repo.dir).trim());
@@ -470,7 +472,7 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
       // Cheap first: HEAD and status per repo. Unchanged since a clean run means nothing to do,
       // which is every chat-only turn.
       // Stop already scanned for session attribution: reuse that scan when it covers the same root.
-      const scans = ctx.scans && projectRoot(ctx) === ctx.cwd ? ctx.scans : scanRepos(git, projectRoot(ctx));
+      const scans = ctx.scans ?? scanRepos(git, projectRoot(ctx));
       if (!scans) return { decision: 'allow' };
       fp = fingerprint(scans);
       if (scoped) fp = createHash('sha256').update(`${fp}\0${session.join('\0')}`).digest('hex');
@@ -512,7 +514,8 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
       // Per package and check: only units whose content hash changed since their last pass run.
       const units = checkUnits(selectPieces(ctx.getPieces(), { event, changedFiles: present }).filter((p) => p.check), present, top);
       const stale = units.filter((u) => packages[u.key] !== u.hash);
-      if (stale.length < units.length || units.length === 0) checks.push({ name: 'definition-of-done', skipped: 'unchanged since last passing run' });
+      if (units.length === 0) checks.push({ name: 'definition-of-done', skipped: 'no practice with a check applies to the changed files' });
+      else if (stale.length < units.length) checks.push({ name: 'definition-of-done', skipped: 'unchanged since last passing run' });
       for (const u of stale) {
         const gate = await runChecks([u.piece], u.files, { root: top, timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline });
         skipped.push(...gate.skipped.map((x) => `${x.pieceId} (\`${x.command}\` in ${slash(relative(top, x.dir)) || '.'})`));

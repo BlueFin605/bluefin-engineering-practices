@@ -204,6 +204,26 @@ describe('runHook session file tracking', () => {
     }
   });
 
+  it('scans from the project root, not the payload cwd, after a cd into a nested repo', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-root-')).replace(/\\/g, '/');
+    try {
+      const roots = [];
+      const git = (args, cwd) => {
+        if (args[0] === 'rev-parse') {
+          roots.push(cwd);
+          return `${cwd}\n`;
+        }
+        return args[0] === 'status' ? '# branch.oid abc\0# branch.head feature/x\0' : '';
+      };
+      const config = { projectDir: `${dir}/repo`, log: `${dir}/state/log.jsonl`, git, handlers: { 'task.closing': () => ({ decision: 'allow' }) } };
+      await runHook('Stop', { session_id: 's1', cwd: `${dir}/repo/libs/sub` }, config);
+      expect(roots.length).toBeGreaterThan(0);
+      expect(roots.every((r) => r === `${dir}/repo`)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   describe('initiative on logged events', () => {
     const repos = [{ repo: 'widgets', project: 'WID', active: 'init-active', branches: { 'feature/a': 'init-a' } }, { repo: 'gadgets', project: 'GAD', active: 'init-gad' }];
     /** A project dir holding repo checkouts on the given branches. */
