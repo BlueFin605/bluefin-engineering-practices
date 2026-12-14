@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { parseConfig } from './config.js';
+import { DEFAULT_PROTECTED_BRANCHES, DEFAULT_STATUSES, parseConfig, protectedBranches, statusNames } from './config.js';
 
 let dir;
 beforeEach(() => {
@@ -48,5 +48,44 @@ describe('parseConfig string and number options', () => {
     expect(withFile({ escalateTo: 5, prDiffLimit: 'x', humanOwner: '', humanLabel: ['a'] })).toMatchObject({
       escalateTo: undefined, prDiffLimit: undefined, humanOwner: undefined, humanLabel: undefined,
     });
+  });
+});
+
+describe('parseConfig statuses and protectedBranches', () => {
+  it('has no overrides and no warnings when the keys are absent', () => {
+    const c = withFile({});
+    expect(c.statuses).toBeUndefined();
+    expect(c.protectedBranches).toBeUndefined();
+    expect(c.configWarnings).toEqual([]);
+    expect(statusNames(c)).toEqual({ backlog: 'Backlog', ready: 'Ready', waitingForHuman: 'Waiting for Action' });
+    expect(protectedBranches(c)).toEqual(['master', 'main']);
+  });
+
+  it('exposes the defaults', () => {
+    expect(DEFAULT_STATUSES).toEqual({ backlog: 'Backlog', ready: 'Ready', waitingForHuman: 'Waiting for Action' });
+    expect(DEFAULT_PROTECTED_BRANCHES).toEqual(['master', 'main']);
+  });
+
+  it('honours custom values, merging statuses over the defaults', () => {
+    const c = withFile({ statuses: { ready: 'To Do', waitingForHuman: 'Blocked' }, protectedBranches: ['trunk', 'release'] });
+    expect(c.configWarnings).toEqual([]);
+    expect(statusNames(c)).toEqual({ backlog: 'Backlog', ready: 'To Do', waitingForHuman: 'Blocked' });
+    expect(protectedBranches(c)).toEqual(['trunk', 'release']);
+  });
+
+  it('fails open with a warning on bad values, keeping the defaults', () => {
+    const c = withFile({ statuses: { backlog: 5, ready: '', waitingForHuman: 'Hold' }, protectedBranches: ['ok', 3] });
+    expect(c.configWarnings).toHaveLength(3);
+    expect(c.configWarnings.join(' ')).toContain('statuses.backlog');
+    expect(c.configWarnings.join(' ')).toContain('statuses.ready');
+    expect(c.configWarnings.join(' ')).toContain('protectedBranches');
+    expect(statusNames(c)).toEqual({ backlog: 'Backlog', ready: 'Ready', waitingForHuman: 'Hold' });
+    expect(protectedBranches(c)).toEqual(['master', 'main']);
+  });
+
+  it('warns when statuses is not an object or protectedBranches is empty or not a list', () => {
+    expect(withFile({ statuses: 'x' }).configWarnings).toHaveLength(1);
+    expect(withFile({ protectedBranches: 'main' }).configWarnings).toHaveLength(1);
+    expect(withFile({ protectedBranches: [] }).configWarnings).toHaveLength(1);
   });
 });

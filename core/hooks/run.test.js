@@ -182,6 +182,24 @@ describe('jira config problem', () => {
   });
 });
 
+describe('config warnings', () => {
+  const allow = { 'task.closing': () => ({ decision: 'allow' }) };
+  const run = (dir, configWarnings) => runHook('Stop', { cwd: dir }, { log: join(dir, '.bep', 'log.jsonl'), handlers: allow, configWarnings });
+
+  it('shows ignored bad config values once per distinct set, and clears when fixed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-cw-'));
+    try {
+      const w = ['BEP_CONFIG "protectedBranches" must be a non-empty list'];
+      expect((await run(dir, w)).output.systemMessage).toContain('protectedBranches');
+      expect((await run(dir, w)).output).toBeNull();
+      expect((await run(dir, [])).output).toBeNull();
+      expect((await run(dir, w)).output.systemMessage).toContain('protectedBranches');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('runHook session file tracking', () => {
   it('records edits, snapshots at the first event and attributes Bash changes on Stop', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bep-run-sf-')).replace(/\\/g, '/');

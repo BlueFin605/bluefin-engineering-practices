@@ -35,6 +35,9 @@ import { rmSync } from 'node:fs';
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer.
  * @property {string} [humanOwner] How plan tickets name the human owner.
  * @property {string} [humanLabel] Jira label for human-owned tasks.
+ * @property {Partial<import('./config.js').StatusNames>} [statuses] Tracker status names that differ from the defaults.
+ * @property {string[]} [protectedBranches] Protected branch names (default `master`, `main`).
+ * @property {string[]} [configWarnings] Bad config values that were ignored; shown once.
  * @property {Array<string|Adapter>} [adapters] Module paths (absolute) or adapter objects, after the core adapter.
  * @property {Record<string, (ctx: import('./handlers.js').HandlerContext) => HandlerResult | Promise<HandlerResult>>} [handlers] Overrides on top of the defaults.
  */
@@ -102,6 +105,28 @@ function jiraProblemNotice(stateDir, problem) {
     // A marker we cannot write must not hide the problem: show it (possibly again) rather than stay silent.
   }
   return `bep: Jira is disabled for this project (${problem}). Jira sync and ticket moves are off; the other checks still run.`;
+}
+
+/**
+ * Show ignored bad config values once per distinct set (same marker scheme as the Jira problem).
+ * @param {string} stateDir
+ * @param {string[]|undefined} warnings
+ * @returns {string|undefined} The systemMessage to show, if any.
+ */
+function configWarningNotice(stateDir, warnings) {
+  const marker = join(stateDir, 'config-warnings.json');
+  const text = (warnings ?? []).join('; ');
+  try {
+    if (!text) {
+      rmSync(marker, { force: true });
+      return undefined;
+    }
+    if (readJson(marker, {}).text === text) return undefined;
+    writeJsonAtomic(marker, { text });
+  } catch {
+    // A marker we cannot write must not hide the warning: show it (possibly again).
+  }
+  return `bep: ignored bad config (${text}). The defaults apply.`;
 }
 
 /**
@@ -199,12 +224,17 @@ export async function runHook(hookType, payload, config = {}) {
     log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `jira config problem: ${config.jiraProblem}` });
     results.push({ decision: 'allow', systemMessage: notice });
   }
+  const configNotice = configWarningNotice(stateDir, config.configWarnings);
+  if (configNotice) {
+    log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: configNotice });
+    results.push({ decision: 'allow', systemMessage: configNotice });
+  }
   for (const { event, data } of events) {
     const started = performance.now();
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel, statuses: config.statuses, protectedBranches: config.protectedBranches });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };

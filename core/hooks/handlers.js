@@ -62,6 +62,8 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer (default 200000).
  * @property {string} [humanOwner] How plan tickets name the human owner (default "human owner").
  * @property {string} [humanLabel] Jira label for human-owned tasks (default "human").
+ * @property {Partial<import('./config.js').StatusNames>} [statuses] Tracker status names that differ from the defaults.
+ * @property {string[]} [protectedBranches] Protected branch names (default `master`, `main`).
  * @property {number} [checkTimeoutMs] Per-check timeout for the Definition-of-Done gate.
  * @property {() => import('../loader/index.js').Piece[]} getPieces Pieces from the configured pack and profile (loaded lazily, once).
  */

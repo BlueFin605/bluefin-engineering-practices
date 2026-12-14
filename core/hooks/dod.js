@@ -5,6 +5,7 @@ import { join, relative, resolve } from 'node:path';
 import { repoName } from '../log.js';
 import { resolveProjectDir, runChecks } from '../gates/index.js';
 import { matchFiles, selectPieces } from '../loader/index.js';
+import { protectedBranches } from './config.js';
 import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { runningAgents } from './agents.js';
@@ -37,7 +38,6 @@ import { hasBaseline, sessionFileEntries } from './session-files.js';
 export const MAX_DOD_ATTEMPTS = 3;
 const OUTPUT_LINES = 40;
 const DEFAULT_ESCALATE_TO = 'ask the human owner';
-const PROTECTED_BRANCHES = ['master', 'main'];
 
 /** Upper bound on one git call, so a hung git cannot stall a hook. */
 const GIT_TIMEOUT_MS = 30_000;
@@ -340,10 +340,10 @@ function checkUnits(pieces, present, top) {
 }
 
 /** Commits on a protected branch that are not on origin, per repo. @returns {string[]} violation messages */
-function branchViolations(/** @type {GitRunner} */ git, /** @type {RepoChanges[]} */ repos) {
+function branchViolations(/** @type {GitRunner} */ git, /** @type {RepoChanges[]} */ repos, /** @type {string[]} */ protectedNames) {
   const out = [];
   for (const repo of repos) {
-    if (repo.files.length === 0 || !repo.branch || !PROTECTED_BRANCHES.includes(repo.branch)) continue;
+    if (repo.files.length === 0 || !repo.branch || !protectedNames.includes(repo.branch)) continue;
     const ref = ['@{upstream}', `origin/${repo.branch}`].find((r) => refExists(git, repo.root, r));
     if (!ref) continue;
     const ahead = Number.parseInt(git(['rev-list', '--count', `${ref}..HEAD`], repo.root).trim(), 10);
@@ -508,7 +508,7 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
     /** @type {string[]} */
     const skipped = [];
 
-    for (const v of opts.repo ? [] : branchViolations(git, repos)) {
+    for (const v of opts.repo ? [] : branchViolations(git, repos, protectedBranches(ctx))) {
       failures.push(`branch-rule:${v}`);
       reasons.push(`Branch rule: ${v}`);
     }

@@ -3,21 +3,20 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { createJiraClient, DEFAULT_REQUEST_TIMEOUT_MS } from '../jira/client.js';
 import { getAuthHeader } from '../jira/credential.js';
+import { statusNames } from './config.js';
 import { projectRoot } from '../state.js';
 import { remaining } from './limits.js';
 import { planInitiatives, planRepos, syncPlanFile } from './plan-sync.js';
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
 
-const BACKLOG = 'Backlog';
-const READY = 'Ready';
-const WAITING = 'Waiting for Action';
 
 /**
  * Work out the target status of every keyed plan item.
  * @param {any} plan
+ * @param {import('./config.js').StatusNames} names
  * @returns {Array<{key: string, to: string}>}
  */
-function planTargets(plan) {
+function planTargets(plan, { ready: READY, waitingForHuman: WAITING }) {
   /** @type {Array<{key: string, to: string}>} */
   const out = [];
   if (plan?.epic?.key) out.push({ key: plan.epic.key, to: READY });
@@ -44,7 +43,7 @@ function planTargets(plan) {
 
 /**
  * plan.approved: move the plan's Jira tickets out of Backlog. Claude work goes to Ready; human
- * tasks with no `after` go to Waiting for Action; human tasks with `after` stay put. Only tickets
+ * tasks with no `after` go to the waiting status; human tasks with `after` stay put. Only tickets
  * still in Backlog move: a plan approved again mid-build, or a lost adapter cursor, must never drag
  * In Progress or Done work back. Transitions are looked up per issue (workflows differ by issue
  * type and status). Never blocks: approval already happened, so problems are an escalation.
@@ -86,7 +85,9 @@ async function approve(ctx) {
       return { decision: 'allow', escalation: `plan approved but ${rel} cannot be read: ${err instanceof Error ? err.message : err}` };
     }
   }
-  let targets = planTargets(plan);
+  const names = statusNames(ctx);
+  const BACKLOG = names.backlog;
+  let targets = planTargets(plan, names);
   /** @type {string[]} */
   const notes = [];
   if (targets.length === 0) {
@@ -108,7 +109,7 @@ async function approve(ctx) {
     } catch (err) {
       return { decision: 'allow', escalation: `plan approved but ${rel} cannot be read after the sync: ${err instanceof Error ? err.message : err}` };
     }
-    targets = planTargets(plan);
+    targets = planTargets(plan, names);
     if (targets.length === 0) return { decision: 'allow', escalation: 'plan approved but plan.yaml still has no Jira keys after the sync; run the sync first' };
   }
   if (!ctx.jira?.site || !ctx.jira.credential) {

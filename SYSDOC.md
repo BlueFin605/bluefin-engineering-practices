@@ -21,7 +21,7 @@ flowchart LR
 |---|---|
 | `core/context-size.js` | Generic context-size measurer: tokens (API count, else chars / 4) for files, globs, `@` import chains and skill descriptions, grouped. |
 | `core/hooks/stop.js`, `post-tool-use.js`, `pre-tool-use.js` (plus the session and subagent scripts below) | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
-| `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. |
+| `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. `config.js` also validates `statuses` (`backlog`, `ready`, `waitingForHuman`) and `protectedBranches`: bad values are ignored with a warning shown once, and the defaults apply. It exports `statusNames(config)` and `protectedBranches(config)`, the single source for the tracker status names and the protected branch list that every rule reads. |
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
 | `core/hooks/core-adapter.js` | Built-in adapter: `SessionStart` to `session.started`; `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`; `PreToolUse` `git push` to `push.requested`. |
 | `core/hooks/push-guard.js` | `push.requested`: resolves the branch being pushed and denies the push when its PR has merged and none is open; fails open when `gh` fails. |

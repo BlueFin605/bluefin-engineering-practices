@@ -118,11 +118,15 @@ Options go on the command line, or in a JSON file named by the `BEP_CONFIG` envi
 | `--jira-config-path <dotted.path>` | | Where the Jira block sits in that file. Default `practices.jira`. |
 | | `humanOwner` | How plan tickets name the human owner. Default `human owner`. |
 | | `humanLabel` | Jira label on tasks for the human owner. Default `human`. |
+| | `statuses` | Tracker status names, an object with `backlog`, `ready` and `waitingForHuman`. Defaults `Backlog`, `Ready`, `Waiting for Action`. Missing keys keep their default. |
+| | `protectedBranches` | Branches the Definition-of-Done branch rule guards: commits on them that are not on origin block. A non-empty list of names. Default `["master", "main"]`. |
 | | `escalateTo` | Who the agent is told to ask after repeated gate failures. Default: the human owner. |
 | | `checkTimeoutMs` | Timeout per check. Default 120000. |
 | | `reviewTimeoutMs` | Timeout for one review. Default 100000. |
 | | `deadlineMs` | Total time one hook run may spend. Default 270000. |
 | | `prDiffLimit` | Characters of PR diff sent to the reviewer. Default 200000. |
+
+A `statuses` or `protectedBranches` value of the wrong type is ignored, its default applies, and a warning is shown once via `systemMessage`.
 
 The Jira block has two string fields:
 

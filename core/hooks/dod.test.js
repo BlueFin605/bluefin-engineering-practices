@@ -196,6 +196,25 @@ describe('Definition-of-Done gate', () => {
       expect(r.reason).toContain('commits on master in (top repo) not on origin — move them to a feature branch');
     });
 
+    it('does not guard master when config protects other branches', async () => {
+      git(['switch', '-q', 'master']);
+      write('a.txt', 'x\n');
+      git(['add', 'a.txt']);
+      git(['commit', '-q', '-m', 'on master']);
+      const r = await stop([], { protectedBranches: ['trunk'] });
+      expect(r.decision).toBe('allow');
+    });
+
+    it('guards a configured protected branch', async () => {
+      git(['switch', '-q', 'master']);
+      write('a.txt', 'x\n');
+      git(['add', 'a.txt']);
+      git(['commit', '-q', '-m', 'on master']);
+      const r = await stop([], { protectedBranches: ['master'] });
+      expect(r.decision).toBe('block');
+      expect(r.reason).toContain('commits on master');
+    });
+
     it('allows the same commit on a feature branch', async () => {
       write('a.txt', 'x\n');
       git(['add', 'a.txt']);
