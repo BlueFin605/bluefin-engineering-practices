@@ -33,6 +33,23 @@ function stubSpawn({ stdout = '', stderr = '', code = 0, hang = false, error } =
 const out = (over = {}) => JSON.stringify({ type: 'result', is_error: false, structured_output: GOOD, usage: { input_tokens: 2, cache_creation_input_tokens: 1507, cache_read_input_tokens: 0, output_tokens: 326 }, total_cost_usd: 0.0093, duration_ms: 4100, ...over });
 const run = (stub, opts = {}) => review(input, { spawn: stub.spawn, bin: 'claude', ...opts });
 
+describe('buildPrompt repo visibility', () => {
+  const base = { checklist: 'C', artifacts: [{ name: 'a', text: 'x' }], kind: 'pull-request' };
+  it('renders the repo and visibility before the checklist', () => {
+    const p = buildPrompt({ ...base, repo: { name: 'acme/widgets', visibility: 'PRIVATE' } });
+    expect(p).toContain('acme/widgets');
+    expect(p).toContain('PRIVATE');
+    expect(p.indexOf('PRIVATE')).toBeLessThan(p.indexOf('# Review checklist'));
+  });
+  it('says unknown visibility must be treated as public', () => {
+    const p = buildPrompt({ ...base, repo: { name: 'unknown', visibility: 'unknown' } });
+    expect(p).toMatch(/unknown[\s\S]*public/i);
+  });
+  it('adds nothing when no repo is given', () => {
+    expect(buildPrompt(base)).not.toContain('# Repository');
+  });
+});
+
 describe('review', () => {
   it('parses structured output', async () => {
     const r = await run(stubSpawn({ stdout: out() }));

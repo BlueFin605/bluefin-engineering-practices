@@ -34,7 +34,8 @@ const SCHEMA = {
 };
 
 /**
- * @typedef {{checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string, kind?: 'plan'|'pull-request'}} ReviewInput
+ * @typedef {{checklist: string, artifacts: Array<{name: string, text: string}>, spec?: string, kind?: 'plan'|'pull-request', repo?: RepoInfo}} ReviewInput
+ * @typedef {{name: string, visibility: 'PUBLIC'|'PRIVATE'|'INTERNAL'|'unknown'}} RepoInfo
  * @typedef {{severity: 'must-fix'|'should-fix'|'note', item: string, message: string}} Finding
  * @typedef {{ok: true, pass: boolean, findings: Finding[], usage?: object, tokens?: number, costUsd?: number, durationMs?: number}
  *   | {ok: false, reason: string}} ReviewResult
@@ -98,8 +99,12 @@ function checkVerdict(v) {
  * @param {ReviewInput} input
  * @returns {string}
  */
-export function buildPrompt({ checklist, artifacts, spec, kind = 'plan' }) {
-  const parts = ['# Review checklist', checklist.trim()];
+export function buildPrompt({ checklist, artifacts, spec, kind = 'plan', repo }) {
+  const parts = [];
+  if (repo) {
+    parts.push('# Repository', `Name: ${repo.name}\nVisibility: ${repo.visibility}\nA rule that applies only to a public repository applies here only when the visibility is PUBLIC; when it is unknown, treat the repository as public.`);
+  }
+  parts.push('# Review checklist', checklist.trim());
   for (const a of artifacts) parts.push(`# Artifact: ${a.name}`, '```', a.text.trim(), '```');
   if (spec) parts.push('# Spec (the plan must implement this)', spec.trim());
   parts.push(kind === 'pull-request'

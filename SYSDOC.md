@@ -72,7 +72,7 @@ Loop guards: consecutive identical blocks are counted per concern (Definition of
 
 ## Reviewer
 
-`reviewer.js` spawns `claude -p` once per review: no tools, minimal context, JSON-schema output of `{pass, findings[]}` with severities `must-fix`, `should-fix`, `note`. It sets `BEP_REVIEWER=1` for the child. **It fails closed**: timeout, spawn failure, a non-zero exit, an error result or malformed output all return `{ok: false, reason}`, which handlers turn into a block, never a pass. Results are stored per plan or PR by content hash: an unchanged artefact after a pass skips the reviewer; after a fail it re-blocks with the stored findings.
+`reviewer.js` spawns `claude -p` once per review: no tools, minimal context (a PR review also gets the repo's name and visibility, `unknown` when `gh repo view` fails, read as public), JSON-schema output of `{pass, findings[]}` with severities `must-fix`, `should-fix`, `note`. It sets `BEP_REVIEWER=1` for the child. **It fails closed**: timeout, spawn failure, a non-zero exit, an error result or malformed output all return `{ok: false, reason}`, which handlers turn into a block, never a pass. Results are stored per plan or PR by content hash: an unchanged artefact after a pass skips the reviewer; after a fail it re-blocks with the stored findings.
 
 ## Adapters
 

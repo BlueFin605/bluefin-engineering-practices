@@ -28,11 +28,15 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 /** gh mock. Records calls and the comment bodies; options make parts fail. */
-function mockGh({ files = FILES, diff = DIFF, failComment = false, failDiff = false } = {}) {
+function mockGh({ files = FILES, diff = DIFF, failComment = false, failDiff = false, repoView = undefined } = {}) {
   const calls = [];
   const comments = [];
   const exec = (file, args, opts) => {
     calls.push({ file, args, cwd: opts.cwd, timeout: opts.timeout });
+    if (args[0] === 'repo' && args[1] === 'view') {
+      if (repoView === undefined) throw new Error('gh repo view unavailable');
+      return typeof repoView === 'string' ? repoView : JSON.stringify(repoView);
+    }
     if (args[1] === 'diff' && args.includes('--name-only')) return files.join('\n') + '\n';
     if (args[1] === 'diff') {
       if (failDiff) throw new Error('diff failed');
@@ -154,6 +158,27 @@ describe('pr.changed handler', () => {
     expect(gh.comments[0].pr).toBe('42');
     expect(gh.comments[0].body).toContain('Code review of PR #42: PASS');
     expect(r.tokens).toBe(900);
+  });
+
+  it('passes the repo name and visibility from gh repo view to the reviewer', async () => {
+    const gh = mockGh({ repoView: { nameWithOwner: 'acme/widgets', visibility: 'PRIVATE' } });
+    const rv = reviewer(PASS);
+    await prChanged(gh, rv);
+    expect(rv.seen.input.repo).toEqual({ name: 'acme/widgets', visibility: 'PRIVATE' });
+    const call = gh.calls.find((c) => c.args[0] === 'repo');
+    expect(call.args).toEqual(['repo', 'view', '--json', 'nameWithOwner,visibility']);
+    expect(call.timeout).toBeGreaterThan(0);
+  });
+
+  it('uses visibility unknown when gh repo view fails or returns junk, and still reviews', async () => {
+    let n = 0;
+    for (const repoView of [undefined, 'not json', { nameWithOwner: 'acme/widgets' }, { nameWithOwner: 'a/b', visibility: 'weird' }]) {
+      const rv = reviewer(PASS);
+      n += 1;
+      const r = await prChanged(mockGh({ repoView, diff: `${DIFF}+// ${n}\n` }), rv); // a new diff each time defeats the review cache
+      expect(r.decision).toBe('allow');
+      expect(rv.seen.input.repo.visibility).toBe('unknown');
+    }
   });
 
   it('blocks on must-fix, posts one comment grouped by severity', async () => {

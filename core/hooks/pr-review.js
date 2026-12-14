@@ -26,6 +26,8 @@ const MAX_PR_BLOCKS = 3;
 const SEVERITIES = ['must-fix', 'should-fix', 'note'];
 /** The PR comment is posted once and not retried, so it gets more room than the 10 s read default. */
 const COMMENT_TIMEOUT_MS = 60_000;
+/** `gh repo view` is one small read; it is not retried (failure just means visibility unknown). */
+const REPO_TIMEOUT_MS = 10_000;
 
 /**
  * @typedef {import('./handlers.js').HandlerContext} HandlerContext
@@ -62,6 +64,23 @@ export function formatPrFindings(pr, findings, pass, note) {
   if (findings.length === 0) lines.push('', 'No findings.');
   if (note) lines.push('', note);
   return lines.join('\n');
+}
+
+/**
+ * The PR repo's name and visibility from `gh repo view`. Fails open: any problem is `unknown`
+ * (which the reviewer treats as public). Single attempt, short timeout.
+ * @param {(args: string[], timeout?: number) => string} gh
+ * @returns {import('../reviewer.js').RepoInfo}
+ */
+function repoInfo(gh) {
+  try {
+    const j = JSON.parse(gh(['repo', 'view', '--json', 'nameWithOwner,visibility'], REPO_TIMEOUT_MS));
+    const visibility = typeof j?.visibility === 'string' ? j.visibility.toUpperCase() : '';
+    if (!['PUBLIC', 'PRIVATE', 'INTERNAL'].includes(visibility)) return { name: typeof j?.nameWithOwner === 'string' ? j.nameWithOwner : 'unknown', visibility: 'unknown' };
+    return { name: typeof j.nameWithOwner === 'string' ? j.nameWithOwner : 'unknown', visibility: /** @type {'PUBLIC'|'PRIVATE'|'INTERNAL'} */ (visibility) };
+  } catch {
+    return { name: 'unknown', visibility: 'unknown' };
+  }
 }
 
 /** @param {unknown} err */
@@ -276,7 +295,7 @@ export async function prChanged(ctx) {
   if (textual.length > 0) checklist += `\n\n# Additional checklist items\n\n${renderContext(textual)}`;
   const reviewer = ctx.review ?? claudeReview;
   const result = await reviewer(
-    { kind: 'pull-request', checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
+    { kind: 'pull-request', repo: repoInfo(gh), checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
     { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000) },
   );
   if (!result.ok) {
