@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
+import { readJson, stateDirOf, withFileLock, writeJsonAtomic } from '../state.js';
 
 /**
  * Per-session record of the files a Claude Code session edited, kept in `<state dir>/session-files.json`
@@ -55,6 +55,11 @@ function load(file, now) {
  */
 function update(ctx, sessionId, now, mutate) {
   const file = stateFile(ctx);
+  withFileLock(file, () => updateLocked(file, sessionId, now, mutate));
+}
+
+/** @param {string} file @param {string} sessionId @param {number} now @param {(rec: any) => void} mutate */
+function updateLocked(file, sessionId, now, mutate) {
   const state = load(file, now);
   const rec = (state.sessions[sessionId] ??= { updated: now, files: {} });
   mutate(rec);

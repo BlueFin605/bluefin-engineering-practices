@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_RUNNING_MS, runningAgents, startAgent, stopAgent } from './agents.js';
+import { agentStateFile, MAX_DOD_ATTEMPTS } from './dod.js';
 import { mapEvents } from './core-adapter.js';
 import { runHook } from './run.js';
 import { summarize } from '../log-summary.js';
@@ -144,9 +145,62 @@ describe('recorded sequence: SubagentStart, edits, Stop, SubagentStop', () => {
     expect((await hook('Stop', {})).output.decision).toBe('block');
   });
 
-  it('SubagentStop does not run the plan check or touch the main loop-guard files', async () => {
+  it('SubagentStop does not run the plan check and gates nothing for an agent with no files', async () => {
     await hook('SubagentStart', SUB);
     const out = await hook('SubagentStop', SUB);
     expect(out.output).toBeNull();
+    expect(existsSync(`${state}/dod.json`)).toBe(false);
+  });
+
+  it('a gated SubagentStop leaves the main loop-guard file dod.json untouched', async () => {
+    await hook('SubagentStart', SUB);
+    await edit('sub-pkg/x.js', 'BAD\n', SUB);
+    await edit('main-pkg/x.js', 'BAD\n');
+    expect((await hook('Stop', {})).output.decision).toBe('block');
+    const before = readFileSync(`${state}/dod.json`, 'utf8');
+    expect(JSON.parse(before).blocks).toBe(1);
+    expect((await hook('SubagentStop', SUB)).output.decision).toBe('block');
+    expect(readFileSync(`${state}/dod.json`, 'utf8')).toBe(before);
+    expect(existsSync(`${state}/${agentStateFile('a1')}`)).toBe(true);
+  });
+
+  it('a clean subagent stop does not reset the main agent counter, and removes its own state', async () => {
+    await hook('SubagentStart', { agent_id: 'a2', agent_type: 'general-purpose' });
+    await edit('sub-pkg/x.js', 'BAD\n', { agent_id: 'a2' });
+    expect((await hook('SubagentStop', { agent_id: 'a2' })).output.decision).toBe('block');
+    write('sub-pkg/x.js', 'fine\n');
+    await edit('main-pkg/x.js', 'BAD\n');
+    expect((await hook('Stop', {})).output.decision).toBe('block');
+    expect(JSON.parse(readFileSync(`${state}/dod.json`, 'utf8')).blocks).toBe(1);
+    expect((await hook('SubagentStop', { agent_id: 'a2' })).output).toBeNull();
+    expect(existsSync(`${state}/${agentStateFile('a2')}`)).toBe(false);
+    expect(JSON.parse(readFileSync(`${state}/dod.json`, 'utf8')).blocks).toBe(1);
+  });
+
+  it('interleaved failing subagents each reach the escape after MAX_DOD_ATTEMPTS', async () => {
+    const A = { agent_id: 'a1', agent_type: 'general-purpose' };
+    const B = { agent_id: 'b2', agent_type: 'general-purpose' };
+    await hook('SubagentStart', A);
+    await hook('SubagentStart', B);
+    await edit('main-pkg/x.js', 'BAD\n', A);
+    await edit('sub-pkg/x.js', 'BAD\n', B);
+    for (let i = 0; i < MAX_DOD_ATTEMPTS; i += 1) {
+      const active = i > 0 ? { stop_hook_active: true } : {};
+      expect((await hook('SubagentStop', { ...A, ...active })).output.decision).toBe('block');
+      expect((await hook('SubagentStop', { ...B, ...active })).output.decision).toBe('block');
+    }
+    for (const agent of [A, B]) {
+      const last = await hook('SubagentStop', { ...agent, stop_hook_active: true });
+      expect(last.output?.decision).not.toBe('block');
+      expect(logged().filter((e) => e.event === 'task.closing').pop().escalation).toMatch(/still failing/);
+      expect(existsSync(`${state}/${agentStateFile(agent.agent_id)}`)).toBe(false);
+    }
+  });
+
+  it('agentStateFile is filename-safe and keeps distinct ids distinct', () => {
+    expect(agentStateFile('a1')).toBe('dod-agent-a1.json');
+    const odd = agentStateFile('../x/y:z');
+    expect(odd).toMatch(/^dod-agent-[A-Za-z0-9_-]+\.json$/);
+    expect(agentStateFile('a.b')).not.toBe(agentStateFile('a_b'));
   });
 });

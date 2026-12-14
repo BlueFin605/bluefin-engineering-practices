@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 // Hook state files. PostToolUse hooks can run in parallel, so a reader must never see a
@@ -68,5 +68,58 @@ export function writeJsonAtomic(file, value, opts = {}) {
       }
       pause(10 * attempt);
     }
+  }
+}
+
+/** A lock directory older than this belongs to a crashed holder and is broken. */
+export const LOCK_STALE_MS = 5000;
+/** Longest a caller waits for the lock before proceeding without it. */
+export const LOCK_WAIT_MS = 2000;
+
+/**
+ * Run `fn` holding a short mkdir-based lock (`<file>.lock`), so read-modify-write cycles on a
+ * shared state file from parallel hooks do not lose updates. A lock older than `staleMs` is broken;
+ * waiting is bounded by `waitMs`. Fails open: if the lock cannot be taken in time (or its directory
+ * cannot be created at all) `fn` runs unlocked and a line goes to stderr; it never throws for lock reasons.
+ * @template T
+ * @param {string} file The state file being protected.
+ * @param {() => T} fn
+ * @param {{staleMs?: number, waitMs?: number}} [opts]
+ * @returns {T}
+ */
+export function withFileLock(file, fn, opts = {}) {
+  const staleMs = opts.staleMs ?? LOCK_STALE_MS;
+  const waitMs = opts.waitMs ?? LOCK_WAIT_MS;
+  const lock = `${file}.lock`;
+  let held = false;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const deadline = Date.now() + waitMs;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        mkdirSync(lock);
+        held = true;
+        break;
+      } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') throw new Error(String(/** @type {Error} */ (err).message), { cause: err });
+        try {
+          if (Date.now() - statSync(lock).mtimeMs > staleMs) {
+            rmSync(lock, { recursive: true, force: true });
+            continue;
+          }
+        } catch {
+          continue; // the holder released between our mkdir and stat
+        }
+        if (Date.now() >= deadline) throw new Error(`timed out after ${waitMs}ms`, { cause: err });
+        pause(Math.min(5 + attempt * 2, 25));
+      }
+    }
+  } catch (err) {
+    process.stderr.write(`bep: state lock ${basename(lock)} unavailable (${err instanceof Error ? err.message : err}); continuing unlocked\n`);
+  }
+  try {
+    return fn();
+  } finally {
+    if (held) rmSync(lock, { recursive: true, force: true });
   }
 }

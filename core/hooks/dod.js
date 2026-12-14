@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { repoName } from '../log.js';
 import { resolveProjectDir, runChecks } from '../gates/index.js';
@@ -242,6 +242,17 @@ function summarise(/** @type {RepoChanges[]} */ repos) {
   return { files, present, hash };
 }
 
+/**
+ * Loop-guard state file of one subagent: `dod-agent-<id>.json`, the id reduced to filename-safe
+ * characters (with a hash of the original when that changed it, so distinct ids stay distinct).
+ * @param {string} agentId
+ */
+export function agentStateFile(agentId) {
+  const safe = agentId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+  const tag = safe === agentId ? '' : `-${createHash('sha256').update(agentId).digest('hex').slice(0, 8)}`;
+  return `dod-agent-${safe}${tag}.json`;
+}
+
 /** @param {import('./handlers.js').HandlerContext} ctx */
 const dodFile = (ctx, name = 'dod.json') => join(stateDirOf(ctx), name);
 
@@ -376,8 +387,13 @@ async function runDodGate(ctx, opts, touched) {
   const agentId = typeof ctx.data?.agentId === 'string' && ctx.data.agentId ? ctx.data.agentId : undefined;
   if (agentId) {
     // SubagentStop: gate only the files this subagent edited; a block goes back to the subagent.
+    // It has its own loop-guard state (`dod-agent-<id>.json`) so it never shares a counter with the main
+    // agent or another subagent. The file is dropped once the agent is no longer being blocked.
     const mine = entries.filter((e) => e.agentId === agentId).map((e) => e.file);
-    return mine.length === 0 ? { decision: 'allow' } : runDodCore(ctx, opts, mine, true, touched);
+    const stateFile = agentStateFile(agentId);
+    const result = mine.length === 0 ? { decision: 'allow' } : await runDodCore(ctx, { ...opts, stateFile }, mine, true, touched);
+    if (result.decision !== 'block') rmSync(dodFile(ctx, stateFile), { force: true });
+    return result;
   }
   // Stop: files a still-running subagent last edited are not this agent's to fix. They are checked
   // for information only; the agent's own files (and files of finished subagents) block as before.

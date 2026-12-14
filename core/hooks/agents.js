@@ -1,4 +1,4 @@
-import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
+import { readJson, stateDirOf, withFileLock, writeJsonAtomic } from '../state.js';
 
 /**
  * Per-session record of the subagents that are running, kept in `<state dir>/agents.json` so the Stop
@@ -39,6 +39,11 @@ function load(file, now) {
 /** @param {AgentCtx} ctx @param {string} sessionId @param {number} now @param {(rec: AgentRecord) => void} mutate */
 function update(ctx, sessionId, now, mutate) {
   const file = stateFile(ctx);
+  withFileLock(file, () => updateLocked(file, sessionId, now, mutate));
+}
+
+/** @param {string} file @param {string} sessionId @param {number} now @param {(rec: any) => void} mutate */
+function updateLocked(file, sessionId, now, mutate) {
   const state = load(file, now);
   const rec = (state.sessions[sessionId] ??= { updated: now, running: {} });
   mutate(rec);
