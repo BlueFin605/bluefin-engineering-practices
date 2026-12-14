@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,9 +10,10 @@ import { MIN_REVIEW_MS, remaining } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { runDod } from './dod.js';
 import { planApproved } from './plan-approved.js';
+import { loadReviews, saveReviews, sha256, syncPlanFile } from './plan-sync.js';
 import { prChanged } from './pr-review.js';
 import { sessionStarted } from './session-audit.js';
-import { syncPlan, toAdf } from '../../practices/work-breakdown/jira-sync.js';
+import { toAdf } from '../../practices/work-breakdown/jira-sync.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
 // practice-supplied check once more than one practice needs a Stop-time format check.
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
@@ -112,29 +112,6 @@ function planDrafted(ctx) {
   return result;
 }
 
-/** @param {HandlerContext} ctx */
-const reviewsFile = (ctx) => join(stateDirOf(ctx), 'reviews.json');
-
-/**
- * @typedef {{hash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], syncedHash?: string}} PlanReviewState
- *   `syncedHash` is the plan.yaml hash after its last complete Jira sync.
- */
-
-/**
- * Last reviewed and synced state per plan, by absolute path. A missing or corrupt file counts as empty.
- * @param {HandlerContext} ctx
- * @returns {Record<string, PlanReviewState>}
- */
-function loadReviews(ctx) {
-  const raw = readJson(reviewsFile(ctx), {});
-  return raw?.reviews && typeof raw.reviews === 'object' && !Array.isArray(raw.reviews) ? raw.reviews : {};
-}
-
-/** @param {HandlerContext} ctx @param {Record<string, PlanReviewState>} reviews */
-function saveReviews(ctx, reviews) {
-  writeJsonAtomic(reviewsFile(ctx), { reviews });
-}
-
 /** @param {import('../reviewer.js').Finding[]} findings @param {boolean} pass @returns {string} */
 function formatFindings(findings, pass) {
   const lines = [`Plan review: ${pass ? 'PASS' : 'FAIL'}`];
@@ -146,8 +123,6 @@ function formatFindings(findings, pass) {
   if (findings.length === 0) lines.push('', 'No findings.');
   return lines.join('\n');
 }
-
-const sha256 = (/** @type {string|Buffer} */ x) => createHash('sha256').update(x).digest('hex');
 
 /**
  * Sync (only when plan.yaml changed since its last sync), then review one structurally valid
@@ -171,30 +146,18 @@ async function reviewPlanFile(ctx, file) {
   };
 
   if (remaining(ctx) < MIN_REVIEW_MS) return defer('plan review');
-  const reviews = loadReviews(ctx);
-  if (jira && reviews[file]?.syncedHash === sha256(readFileSync(file))) {
-    // Unchanged since the last sync: no repeated PUTs (and no overwriting edits made in Jira).
-    checks.push({ name: 'jira-sync', skipped: 'unchanged since last sync' });
-  } else if (jira) {
-    try {
-      const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth, humanOwner: ctx.humanOwner, humanLabel: ctx.humanLabel, deadline: ctx.deadline });
-      checks.push({ name: 'jira-sync', ok: sync.errors.length === 0, created: sync.created.length, updated: sync.updated.length, orphans: sync.orphans.length });
-      escalations.push(...sync.warnings.map((w) => `Jira sync of ${path}: ${w}`));
-      if (sync.orphans.length > 0) {
-        escalations.push(`Jira issues under the epic of ${path} that are no longer in the plan (not deleted): ${sync.orphans.join(', ')}`);
-      }
-      if (sync.deferred) return defer('the rest of the Jira sync');
-      if (sync.errors.length > 0) {
-        return { ...out, block: `Jira sync of ${path} failed:\n${sync.errors.map((e) => '- ' + e).join('\n')}\n\nFix the cause and stop again.` };
-      }
-      reviews[file] = { ...reviews[file], syncedHash: sha256(readFileSync(file)) };
-      saveReviews(ctx, reviews);
-    } catch (err) {
-      return { ...out, block: `Jira sync of ${path} failed: ${err instanceof Error ? err.message : err}\n\nStop again to retry.` };
+  if (jira) {
+    const sync = await syncPlanFile(ctx, file, path);
+    escalations.push(...sync.escalations);
+    checks.push(...sync.checks);
+    if (sync.deferred) return defer('the rest of the Jira sync');
+    if (!sync.ok) {
+      return { ...out, block: sync.thrown ? `Jira sync of ${path} failed: ${sync.error}\n\nStop again to retry.` : `Jira sync of ${path} failed:\n${sync.error}\n\nFix the cause and stop again.` };
     }
   } else {
     escalations.push(`plan review for ${path} ran without Jira sync (${ctx.jiraProblem ? `Jira config problem: ${ctx.jiraProblem}` : 'Jira is not configured'})`);
   }
+  const reviews = loadReviews(ctx);
 
   const planText = readFileSync(file, 'utf8');
   const hash = sha256(planText);

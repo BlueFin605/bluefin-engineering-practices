@@ -28,7 +28,8 @@ flowchart LR
 | `core/hooks/agents.js`, `subagent-start.js`, `subagent-stop.js` | Running-subagent registry (`agents.json`) and the `SubagentStart`/`SubagentStop` entry scripts. |
 | `core/hooks/session-start.js`, `session-audit.js` | `SessionStart` entry script and the `session.started` handler: per-repo audit (at most once per 24 h, `repo-audit.json`), never blocks; `auditAdvisory` feeds the `pr.changed` comment. |
 | `core/hooks/session-files.js` | Per-session list of files edited (`session-files.json`): `sessionFiles(ctx)` is what the gate reads. |
-| `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`. |
+| `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`; runs the sync itself when the plan has no keys. |
+| `core/hooks/plan-sync.js` | Shared Jira sync step (`syncPlanFile`) and `reviews.json` state (`syncedHash`), used by the plan review and `plan.approved`. |
 | `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff (even when a check failed), post one comment. |
 | `core/hooks/limits.js` | Default timeouts and deadline helper. |
 | `core/loader/` | Parses pieces and selects them by event and changed paths. |
@@ -68,7 +69,7 @@ Loop guards: consecutive identical blocks are counted per concern (Definition of
 
 ## Plans
 
-`plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.written` (PostToolUse `Write`/`Edit`/`MultiEdit` of a pending `plan.yaml`) runs the same validate, sync and review at once, so keys exist before approval; PostToolUse cannot block, so errors and must-fix findings come back as `additionalContext`, and the plan stays pending for the Stop backstop (which skips unchanged work). `plan.approved` later moves the tickets to `Ready`; tasks for the human owner go to a waiting state instead (labelled `human`, or the BEP_CONFIG `humanLabel`).
+`plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.written` (PostToolUse `Write`/`Edit`/`MultiEdit` of a pending `plan.yaml`) runs the same validate, sync and review at once, so keys exist before approval; PostToolUse cannot block, so errors and must-fix findings come back as `additionalContext`, and the plan stays pending for the Stop backstop (which skips unchanged work). `plan.approved` later moves the tickets to `Ready`; if the plan still has no Jira keys it validates and syncs the plan itself (the shared step, so an unchanged plan is not re-synced and the AI review is not run), then moves the tickets, and escalates only when the plan is invalid (with the validation errors, no sync) or the sync fails (with the error); tasks for the human owner go to a waiting state instead (labelled `human`, or the BEP_CONFIG `humanLabel`).
 
 ## Reviewer
 
