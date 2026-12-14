@@ -9,8 +9,15 @@ import { GH_TIMEOUT_MS, execWithRetry } from './retry.js';
  */
 
 /** @type {Exec} */
-export const defaultExec = (file, args, { cwd, timeout = GH_TIMEOUT_MS }) =>
-  execFileSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, timeout, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+export const defaultExec = (file, args, { cwd, timeout = GH_TIMEOUT_MS }) => {
+  // Test guard (vitest config sets BEP_TEST): a test that reaches the real runner forgot to inject `exec`.
+  // The adapter swallows exec errors, so also record the hit for the vitest setup file to fail the test.
+  if (process.env.BEP_TEST) {
+    /** @type {any} */ (globalThis).__bepRealExec = `${file} ${args.join(' ')}`;
+    throw new Error(`defaultExec reached under test (${file} ${args.join(' ')}): inject exec`);
+  }
+  return execFileSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, timeout, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+};
 
 /** `gh pr view` on a branch that simply has no pull request. */
 const NO_PR = /no pull requests? found/i;

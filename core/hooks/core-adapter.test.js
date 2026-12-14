@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { findPrCommand, mapEvents } from './core-adapter.js';
+import { defaultExec, findPrCommand, mapEvents } from './core-adapter.js';
 
 const CWD = resolve('/work/repo');
 const bash = (command, extra = {}) => ({ tool_name: 'Bash', cwd: CWD, tool_input: { command }, tool_response: { stdout: '' }, ...extra });
@@ -85,11 +85,18 @@ describe('mapEvents pr.changed', () => {
     expect(sleeps).toEqual([1000, 2000]);
   });
 
+  it('refuses to spawn the real runner under test (BEP_TEST), so unstubbed tests fail loudly', () => {
+    expect(() => defaultExec('gh', ['pr', 'view'], { cwd: CWD })).toThrow(/inject exec/);
+    delete globalThis.__bepRealExec; // expected hit; keep the setup-file guard quiet
+  });
+
   it('does not start a retry with less time left than the per-call timeout', () => {
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const exec = vi.fn(() => { throw new Error('spawnSync gh ETIMEDOUT'); });
     const events = mapEvents('PostToolUse', bash('git push'), { exec, sleep: () => {}, deadline: Date.now() + 5_000 });
     expect(exec).toHaveBeenCalledTimes(1);
     expect(events[0].data.unavailable).toContain('ETIMEDOUT');
+    err.mockRestore();
   });
 
   it('surfaces a detection failure as pr.changed {unavailable} once retries are exhausted', () => {
