@@ -7,6 +7,7 @@ import { contextHandler, defaultHandlers } from './handlers.js';
 import { DEFAULT_DEADLINE_MS } from './limits.js';
 import { readJson, writeJsonAtomic } from '../state.js';
 import { defaultGit, scanRepos } from './dod.js';
+import { startAgent, stopAgent } from './agents.js';
 import { finalizeSession, hasBaseline, recordEdit, recordSnapshot, takeSnapshot } from './session-files.js';
 import { rmSync } from 'node:fs';
 
@@ -173,6 +174,13 @@ export async function runHook(hookType, payload, config = {}) {
     return { output: null, exitCode: 0 };
   }
 
+  const agentCtx = { cwd, projectDir, stateDir, payload };
+  try {
+    if (hookType === 'SubagentStart') startAgent(agentCtx, payload);
+  } catch (err) {
+    process.stderr.write(`bep: subagent tracking failed: ${err instanceof Error ? err.message : err}\n`);
+  }
+
   const scans = trackSessionFiles(hookType, payload, { cwd, projectDir, stateDir, payload }, config.git ?? defaultGit);
 
   /** @type {import('../loader/index.js').Piece[]|undefined} */
@@ -207,6 +215,12 @@ export async function runHook(hookType, payload, config = {}) {
       ...(result.escalation !== undefined && { escalation: result.escalation }),
     });
     results.push(result);
+  }
+  // A subagent that is blocked keeps running (and keeps deferring); only a clean stop retires it.
+  try {
+    if (hookType === 'SubagentStop' && !results.some((r) => r.decision === 'block')) stopAgent(agentCtx, payload);
+  } catch (err) {
+    process.stderr.write(`bep: subagent tracking failed: ${err instanceof Error ? err.message : err}\n`);
   }
   return { output: results.length ? buildResponse(hookType, mergeResults(results)) : null, exitCode: 0 };
 }

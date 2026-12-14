@@ -71,7 +71,8 @@ function stdoutOf(response) {
  * Built-in adapter: maps Claude Code hook types to the neutral events every
  * project shares. Project adapters (e.g. plan lifecycle) are loaded alongside via `--adapter`.
  *
- * - `Stop` becomes `task.closing`.
+ * - `Stop` becomes `task.closing`; `SubagentStop` becomes `task.closing {agentId, agentType}` (gate that subagent's files only).
+ *   `SubagentStart` maps to nothing (it only registers the running subagent).
  * - `PostToolUse` Bash running `gh pr create`, or `git push` on a branch with an open PR,
  *   becomes `pr.changed {repoDir, pr, url}`. Never throws. Transient `gh` failures are retried; a branch with no PR emits
  *   nothing, but any other `gh` failure emits `pr.changed {repoDir, unavailable: reason}` so the handler can say the review was skipped.
@@ -85,6 +86,12 @@ function stdoutOf(response) {
 export function mapEvents(hookType, payload, opts = {}) {
   if (hookType === 'Stop') {
     return [{ event: 'task.closing', data: { stopHookActive: payload.stop_hook_active === true } }];
+  }
+  if (hookType === 'SubagentStop') {
+    // A subagent finishing closes its own task: same event, scoped to that subagent's files by `agentId`.
+    const agentId = typeof payload.agent_id === 'string' && payload.agent_id ? payload.agent_id : undefined;
+    if (!agentId) return [];
+    return [{ event: 'task.closing', data: { stopHookActive: payload.stop_hook_active === true, agentId, ...(typeof payload.agent_type === 'string' && { agentType: payload.agent_type }) } }];
   }
   if (hookType !== 'PostToolUse' || payload.tool_name !== 'Bash') return [];
   const command = payload.tool_input?.command;

@@ -9,7 +9,7 @@ import { basename, dirname, join, parse } from 'node:path';
  * @property {string} event Neutral event name.
  * @property {string} repo Repo name the hook ran in.
  * @property {unknown[]} checks Check results run for this event.
- * @property {'allow'|'block'} decision
+ * @property {'allow'|'block'|'deferred'} decision `deferred`: allowed while a still-running subagent's failing files were reported, not enforced.
  * @property {number} durationMs
  * @property {number} [tokens]
  * @property {number} [costUsd] Reported cost of any model call made for this event.

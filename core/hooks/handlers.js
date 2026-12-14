@@ -23,7 +23,7 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * Result of handling one event.
  *
  * @typedef {object} HandlerResult
- * @property {'allow'|'block'} decision
+ * @property {'allow'|'block'|'deferred'} decision
  * @property {string} [reason] Shown to the agent when blocking.
  * @property {string} [additionalContext] Guidance injected into the agent's context.
  * @property {unknown[]} [checks] Check results, logged.
@@ -324,12 +324,13 @@ async function planClosing(ctx) {
  * @returns {Promise<HandlerResult>}
  */
 async function taskClosing(ctx) {
-  const plan = await planClosing(ctx);
+  // A subagent's stop only gates that subagent's files; the plan check belongs to the main agent's Stop.
+  const plan = ctx.data?.agentId ? { decision: /** @type {const} */ ('allow') } : await planClosing(ctx);
   const dod = await runDod(ctx);
   const parts = [plan, dod];
   const blocks = parts.filter((r) => r.decision === 'block');
   /** @type {HandlerResult} */
-  const result = { decision: blocks.length > 0 ? 'block' : 'allow' };
+  const result = { decision: blocks.length > 0 ? 'block' : parts.some((r) => r.decision === 'deferred') ? 'deferred' : 'allow' };
   if (blocks.length > 0) result.reason = blocks.map((r) => r.reason).join('\n\n');
   const messages = parts.map((r) => r.systemMessage).filter(Boolean);
   if (messages.length > 0) result.systemMessage = messages.join('\n');

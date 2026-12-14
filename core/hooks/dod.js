@@ -6,7 +6,8 @@ import { resolveProjectDir, runChecks } from '../gates/index.js';
 import { matchFiles, selectPieces } from '../loader/index.js';
 import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
-import { sessionFiles } from './session-files.js';
+import { runningAgents } from './agents.js';
+import { sessionFileEntries } from './session-files.js';
 
 /**
  * Definition-of-Done gate for `task.closing`: detect changes across the top repo and its
@@ -22,7 +23,7 @@ import { sessionFiles } from './session-files.js';
  * @property {string|undefined} branch Current branch (undefined when detached).
  *
  * @typedef {object} DodOutcome
- * @property {'allow'|'block'} decision
+ * @property {'allow'|'block'|'deferred'} decision `deferred`: allowed, but checks failed in files a still-running subagent is editing (advisory `systemMessage`).
  * @property {string} [reason]
  * @property {unknown[]} [checks]
  * @property {string} [escalation]
@@ -354,6 +355,70 @@ function branchViolations(/** @type {GitRunner} */ git, /** @type {RepoChanges[]
  * @returns {Promise<DodOutcome>}
  */
 export async function runDod(ctx, opts = {}) {
+  if (opts.repo) return runDodCore(ctx, opts, [], false);
+  const entries = sessionFileEntries(ctx);
+  const agentId = typeof ctx.data?.agentId === 'string' && ctx.data.agentId ? ctx.data.agentId : undefined;
+  if (agentId) {
+    // SubagentStop: gate only the files this subagent edited; a block goes back to the subagent.
+    const mine = entries.filter((e) => e.agentId === agentId).map((e) => e.file);
+    return mine.length === 0 ? { decision: 'allow' } : runDodCore(ctx, opts, mine, true);
+  }
+  // Stop: files a still-running subagent last edited are not this agent's to fix. They are checked
+  // for information only; the agent's own files (and files of finished subagents) block as before.
+  const running = runningAgents(ctx);
+  const own = entries.filter((e) => !(e.agentId && running.has(e.agentId))).map((e) => e.file);
+  const away = entries.filter((e) => e.agentId && running.has(e.agentId));
+  const result = await runDodCore(ctx, opts, own, entries.length > 0);
+  if (away.length === 0 || result.decision === 'block') return result;
+  const advice = await adviseDeferred(ctx, opts, away);
+  if (!advice) return result;
+  return { ...result, decision: 'deferred', systemMessage: [result.systemMessage, advice.message].filter(Boolean).join('\n'), checks: [...(result.checks ?? []), ...advice.checks], escalation: undefined };
+}
+
+/**
+ * Run the checks for files a still-running subagent edited, without caching or blocking.
+ * @param {import('./handlers.js').HandlerContext & {git?: GitRunner, checkTimeoutMs?: number}} ctx
+ * @param {{event?: string}} opts
+ * @param {Array<{file: string, agentId?: string, agentType?: string}>} away
+ * @returns {Promise<{message: string, checks: unknown[]}|undefined>} undefined when nothing failed.
+ */
+async function adviseDeferred(ctx, opts, away) {
+  try {
+    const git = ctx.git ?? defaultGit;
+    const scans = ctx.scans && projectRoot(ctx) === ctx.cwd ? ctx.scans : scanRepos(git, projectRoot(ctx));
+    const repos = scans ? collectChanges(git, projectRoot(ctx), scans) : null;
+    if (!repos) return undefined;
+    const scoped = scopeToSession(repos, away.map((e) => e.file));
+    const { present } = summarise(scoped);
+    if (present.length === 0) return undefined;
+    const top = scoped[0].root;
+    const pieces = selectPieces(ctx.getPieces(), { event: opts.event ?? 'task.closing', changedFiles: present }).filter((p) => p.check);
+    const gate = await runChecks(pieces, present, { root: top, timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline });
+    const who = [...new Set(away.map((e) => e.agentType ?? e.agentId))].join(', ');
+    /** @type {string[]} */
+    const lines = [];
+    /** @type {unknown[]} */
+    const checks = [];
+    for (const r of gate.results) {
+      const dir = slash(relative(top, r.dir)) || '.';
+      checks.push({ name: r.pieceId, command: r.command, dir, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut, deferred: r.exitCode !== 0 });
+      if (r.exitCode !== 0) lines.push(`Check failed (${r.pieceId}): \`${r.command}\` in ${dir} ${r.timedOut ? 'timed out' : `exited with code ${r.exitCode}`}.\n${tail(r.output, OUTPUT_LINES)}`);
+    }
+    if (lines.length === 0) return undefined;
+    return { message: `Definition of Done: not blocking, a background subagent (${who}) is still editing the failing files; its own stop will gate them.\n\n${lines.join('\n\n')}`, checks };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * @param {import('./handlers.js').HandlerContext & {git?: GitRunner, escalateTo?: string, checkTimeoutMs?: number}} ctx
+ * @param {{event?: string, stateFile?: string, repo?: {dir: string, files: string[]}}} opts
+ * @param {string[]} session Absolute paths the gate is scoped to (empty with `tracked`: nothing of this agent's own).
+ * @param {boolean} tracked Whether the session has tracked files at all; with none, the whole changed tree is gated.
+ * @returns {Promise<DodOutcome>}
+ */
+async function runDodCore(ctx, opts, session, tracked) {
   const git = ctx.git ?? defaultGit;
   const event = opts.event ?? 'task.closing';
   const state = loadState(ctx, opts.stateFile);
@@ -364,8 +429,7 @@ export async function runDod(ctx, opts = {}) {
     let fp;
     // Session scoping: only this session's own files are gated. No tracked files (hook installed
     // mid-session, no session id) means the whole changed tree, as before. Not used for a PR.
-    const session = opts.repo ? [] : sessionFiles(ctx);
-    const scoped = session.length > 0;
+    const scoped = !opts.repo && tracked;
     if (opts.repo) {
       const root = resolve(git(['rev-parse', '--show-toplevel'], opts.repo.dir).trim());
       repos = [{ prefix: '', root, files: opts.repo.files.map(slash), branch: undefined }];

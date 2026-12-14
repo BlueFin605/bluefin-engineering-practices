@@ -50,10 +50,34 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
           }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/core/hooks/subagent-start.js\" --pack \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/practices\" --log \"$CLAUDE_PROJECT_DIR/.bep/events.jsonl\"",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/core/hooks/subagent-stop.js\" --pack \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/practices\" --log \"$CLAUDE_PROJECT_DIR/.bep/events.jsonl\"",
+            "timeout": 300
+          }
+        ]
+      }
     ]
   }
 }
 ```
+
+`SubagentStart` and `SubagentStop` are optional: with them, a failing check in files a still-running background subagent is editing does not block the main agent's Stop (it is reported and logged as `deferred`), and the subagent is gated when it stops. Without them everything behaves as before.
 
 Keep the hook `timeout` (seconds) above `deadlineMs` (see Config), so the hook stops its own work before Claude Code would kill it.
 

@@ -15,7 +15,7 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {string} ts
  * @property {string} event
  * @property {string} [repo]
- * @property {'allow'|'block'} [decision]
+ * @property {'allow'|'block'|'deferred'} [decision]
  * @property {number} [durationMs]
  * @property {number} [tokens]
  * @property {number} [costUsd]
@@ -31,6 +31,7 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {string} key Event name, repo or initiative (`-` when absent).
  * @property {number} count
  * @property {number} blocks
+ * @property {number} deferred Lines whose decision was `deferred`.
  * @property {number} blockRate Fraction from 0 to 1.
  * @property {number} escalations
  * @property {number|null} meanMs Mean of `durationMs`.
@@ -125,6 +126,7 @@ function parseLine(line) {
 function aggregate(key, entries) {
   const count = entries.length;
   const blocks = entries.filter((e) => e.decision === 'block').length;
+  const deferred = entries.filter((e) => e.decision === 'deferred').length;
   const escalations = entries.filter((e) => present(e.escalation) !== null).length;
   const durations = entries.map((e) => finite(e.durationMs)).filter((v) => v !== null);
   const tokens = entries.map((e) => finite(e.tokens)).filter((v) => v !== null);
@@ -134,6 +136,7 @@ function aggregate(key, entries) {
     key,
     count,
     blocks,
+    deferred,
     blockRate: count === 0 ? 0 : blocks / count,
     escalations,
     meanMs: durations.length === 0 ? null : sum(durations) / durations.length,

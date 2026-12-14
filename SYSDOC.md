@@ -25,6 +25,7 @@ flowchart LR
 | `core/hooks/core-adapter.js` | Built-in adapter: `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
 | `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). |
 | `core/hooks/dod.js` | Definition-of-Done gate: change detection, session scoping, per-package cache, branch rule, loop guard. |
+| `core/hooks/agents.js`, `subagent-start.js`, `subagent-stop.js` | Running-subagent registry (`agents.json`) and the `SubagentStart`/`SubagentStop` entry scripts. |
 | `core/hooks/session-files.js` | Per-session list of files edited (`session-files.json`): `sessionFiles(ctx)` is what the gate reads. |
 | `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`. |
 | `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff, post one comment. |
@@ -40,7 +41,7 @@ flowchart LR
 
 ## Events
 
-Four neutral events: `plan.drafted`, `plan.approved`, `task.closing`, `pr.changed`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
+Four neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `plan.drafted`, `plan.approved`, `task.closing`, `pr.changed`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
 
 ## Loader
 
@@ -60,6 +61,10 @@ Loop guards: consecutive identical blocks are counted per concern (Definition of
 
 `runHook` keeps `<state dir>/session-files.json`, keyed by the payload `session_id`. On PostToolUse `Write`/`Edit`/`MultiEdit` it records the absolute `file_path` (with `agent_id`/`agent_type` when the payload has them). At the session's first event it snapshots the dirty paths across the repo and submodules; on Stop, paths dirty now but absent from that snapshot are added as `bash` files (formatters, `git mv`). Sessions expire after 7 days and each keeps at most 2000 files. `sessionFiles(ctx)` returns the paths, `sessionFileEntries(ctx)` adds attribution. Tracking itself never affects a hook decision; the Definition-of-Done gate reads `sessionFiles(ctx)` to scope its checks (see Gates). The snapshot is taken after the first tool ran, so a Bash change made by that very first call is not attributed.
 
+## Subagents
+
+`SubagentStart` adds the payload's `agent_id` to `<state dir>/agents.json` (per session); `SubagentStop` runs `task.closing` with `data.agentId`, so the gate checks only the files `session-files.json` attributes to that agent, and removes it from the registry unless the gate blocked it. On the main `Stop`, files last edited by a still-running subagent are split out: the gate blocks only on the agent's own files, and runs the checks on the subagent's files without caching or blocking. A failure there yields decision `deferred` (allow plus a `systemMessage`), logged as `deferred` and counted by `log-summary.js`. Agents with no stop event after 6 hours stop counting as running. Subagent tracking never changes the hook decision on a fault; it fails open like the rest.
+
 ## Plans
 
 `plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.approved` later moves the tickets to `Ready`; tasks for the human owner go to a waiting state instead (labelled `human`, or the BEP_CONFIG `humanLabel`).
@@ -74,7 +79,7 @@ An adapter is an ES module exporting `mapEvents(hookType, payload, opts)` that r
 
 ## Log
 
-One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision`, `durationMs`, and optionally `tokens`, `costUsd`, `escalation`. Escalations are how every fail-open path and loop-guard give-up stay visible. A log write failure only warns. Hook state files (pending plans, review results, DoD cache) sit beside the log.
+One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision` (`allow`, `block` or `deferred`), `durationMs`, and optionally `tokens`, `costUsd`, `escalation`. Escalations are how every fail-open path and loop-guard give-up stay visible. A log write failure only warns. Hook state files (pending plans, review results, DoD cache) sit beside the log.
 
 ## Operational notes
 

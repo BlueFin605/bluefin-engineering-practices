@@ -9,7 +9,7 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule). |
 | `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
 
-Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `Stop` to `task.closing`; project adapters are added with `--adapter <module>`.
+Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `Stop` to `task.closing`, and `SubagentStop` to `task.closing {agentId, agentType}` (see Subagents below); project adapters are added with `--adapter <module>`.
 
 The default `plan.drafted` handler injects the matching pieces (the work-breakdown practice) and records the expected `plan.yaml` (`data.planYamlPath`, else beside `data.planPath`) as pending in `pending-plans.json` in the log's directory (else `<project dir>/.bep`), keyed by absolute path. `task.closing` then blocks while a pending `plan.yaml` is missing or fails `practices/work-breakdown/plan.schema.json`; after 3 consecutive blocks, the next `stop_hook_active` stop is allowed with an escalation, logged and shown to the user as a `systemMessage`.
 
@@ -51,3 +51,14 @@ The default `pr.changed` handler:
 4. Posts one `gh pr comment` grouped by must-fix / should-fix / note (a comment failure is an escalation). A must-fix, or an unavailable reviewer, blocks. `PostToolUse` has no real "block": the `{decision: 'block', reason}` response is shown to the model as feedback.
 
 Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pass skips the reviewer; after a failure it re-blocks with the stored findings without calling the reviewer. `PostToolUse` has no `stop_hook_active`, so the loop guard counts identical consecutive blocks per PR and diff hash: after 3, the next identical one is allowed with an escalation and a `systemMessage`. The plan reviewer re-blocks an unchanged failed plan the same way (`reviews.json`).
+
+## Subagents
+
+Two further hook types track background subagents so the Stop gate does not blame the main agent for a subagent's unfinished edits. Claude Code sends `SubagentStart` and `SubagentStop` with `session_id`, `agent_id` and `agent_type`; `PostToolUse` fired inside a subagent carries the same `agent_id`/`agent_type`, and `Stop` fires only for the main agent.
+
+- `SubagentStart` maps to no event. The runner records the `agent_id` as running in `agents.json` (state dir, per session).
+- `SubagentStop` maps to `task.closing` with `data.agentId`. The Definition-of-Done gate then checks only the files that subagent edited (`session-files.json` entries with that `agentId`); a failure blocks, and the block goes back to the subagent, which stays registered as running. A clean stop removes it. The plan check does not run for a subagent.
+- On the main agent's `Stop`, files whose last editor is a still-running subagent are not gated. Their checks still run, for information: a failure there gives decision `deferred`, an allow with a `systemMessage` naming the subagent and the failing output. Failures in the agent's own files (and in files of subagents that already stopped) block as before, and then the deferred files are not mentioned.
+- A subagent with no stop event in 6 hours stops counting as running, so a crash cannot defer failures forever.
+
+Log decisions are `allow`, `block` and `deferred`; `log-summary.js` counts `deferred` per group in its JSON (`deferred` field).
