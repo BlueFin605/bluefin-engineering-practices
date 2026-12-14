@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { runChecks } from '../gates/index.js';
-import { selectPieces } from '../loader/index.js';
+import { resolveProjectDir, runChecks } from '../gates/index.js';
+import { matchFiles, selectPieces } from '../loader/index.js';
 import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
+import { sessionFiles } from './session-files.js';
 
 /**
  * Definition-of-Done gate for `task.closing`: detect changes across the top repo and its
@@ -244,7 +245,10 @@ const dodFile = (ctx, name = 'dod.json') => join(stateDirOf(ctx), name);
 /**
  * `passFingerprint` is the cheap fingerprint of the last run that allowed cleanly (`passEmpty`:
  * it had no changed files); an equal fingerprint next time skips the full scan.
- * @typedef {{lastPassHash?: string, signature?: string|null, blocks: number, passFingerprint?: string, passEmpty?: boolean}} DodState
+ * `packages` is the per-package pass cache used when the gate is scoped to a session: key
+ * `<package dir relative to the top repo>\0<check id>`, value the sha256 of that package's changed-file
+ * contents plus the check.
+ * @typedef {{lastPassHash?: string, signature?: string|null, blocks: number, passFingerprint?: string, passEmpty?: boolean, packages?: Record<string, string>}} DodState
  */
 
 /** @param {import('./handlers.js').HandlerContext} ctx @param {string} [name] @returns {DodState} */
@@ -256,12 +260,66 @@ function loadState(ctx, name) {
     signature: typeof raw.signature === 'string' ? raw.signature : null,
     blocks: Number.isInteger(raw.blocks) ? raw.blocks : 0,
     ...(typeof raw.passFingerprint === 'string' && { passFingerprint: raw.passFingerprint, passEmpty: raw.passEmpty === true }),
+    ...(raw.packages && typeof raw.packages === 'object' && !Array.isArray(raw.packages) && { packages: Object.fromEntries(Object.entries(raw.packages).filter(([, v]) => typeof v === 'string')) }),
   };
 }
 
 /** @param {import('./handlers.js').HandlerContext} ctx @param {object} state @param {string} [name] */
 function saveState(ctx, state, name) {
   writeJsonAtomic(dodFile(ctx, name), state);
+}
+
+
+const MAX_PACKAGE_ENTRIES = 200;
+const sameFile = (/** @type {string} */ p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+
+/**
+ * Narrow the changed files to the session's own. A repo keeps only the files the session touched, so
+ * the branch rule also only looks at repos the session worked in.
+ * @param {RepoChanges[]} repos @param {string[]} session Absolute paths.
+ * @returns {RepoChanges[]}
+ */
+function scopeToSession(repos, session) {
+  const mine = new Set(session.map((f) => sameFile(slash(f))));
+  return repos.map((r) => ({ ...r, files: r.files.filter((f) => mine.has(sameFile(slash(resolve(r.root, f))))) }));
+}
+
+/**
+ * Check units of a scoped run: a piece's changed files grouped by package (a piece with no `paths`
+ * is one repo-wide unit), each with the cache key and content hash that decide whether it re-runs.
+ * @param {import('../loader/index.js').Piece[]} pieces
+ * @param {string[]} present Present changed files relative to the top repo.
+ * @param {string} top Absolute top repo root.
+ * @returns {Array<{piece: import('../loader/index.js').Piece, pkg: string, files: string[], key: string, hash: string}>}
+ */
+function checkUnits(pieces, present, top) {
+  const units = [];
+  for (const piece of pieces) {
+    /** @type {Map<string, string[]>} */
+    const groups = new Map();
+    if (piece.paths.length === 0) {
+      groups.set('.', present);
+    } else {
+      for (const rel of matchFiles(piece, present)) {
+        const dir = resolveProjectDir(resolve(top, rel), top);
+        if (dir === null) continue; // a file outside any package has nothing to run the check in
+        const pkg = slash(relative(top, dir)) || '.';
+        groups.set(pkg, [...(groups.get(pkg) ?? []), rel]);
+      }
+    }
+    for (const [pkg, files] of groups) {
+      const h = createHash('sha256').update(`${piece.id}\0${piece.check}\0`);
+      for (const f of [...files].sort()) {
+        try {
+          h.update(`${f}\0${createHash('sha256').update(readFileSync(resolve(top, f))).digest('hex')}\0`);
+        } catch {
+          h.update(`${f}\0gone\0`);
+        }
+      }
+      units.push({ piece, pkg, files, key: `${pkg}\0${piece.id}`, hash: h.digest('hex') });
+    }
+  }
+  return units;
 }
 
 /** Commits on a protected branch that are not on origin, per repo. @returns {string[]} violation messages */
@@ -304,27 +362,39 @@ export async function runDod(ctx, opts = {}) {
     let repos;
     /** @type {string|undefined} */
     let fp;
+    // Session scoping: only this session's own files are gated. No tracked files (hook installed
+    // mid-session, no session id) means the whole changed tree, as before. Not used for a PR.
+    const session = opts.repo ? [] : sessionFiles(ctx);
+    const scoped = session.length > 0;
     if (opts.repo) {
       const root = resolve(git(['rev-parse', '--show-toplevel'], opts.repo.dir).trim());
       repos = [{ prefix: '', root, files: opts.repo.files.map(slash), branch: undefined }];
     } else {
       // Cheap first: HEAD and status per repo. Unchanged since a clean run means nothing to do,
       // which is every chat-only turn.
-      const scans = scanRepos(git, projectRoot(ctx));
+      // Stop already scanned for session attribution: reuse that scan when it covers the same root.
+      const scans = ctx.scans && projectRoot(ctx) === ctx.cwd ? ctx.scans : scanRepos(git, projectRoot(ctx));
       if (!scans) return { decision: 'allow' };
       fp = fingerprint(scans);
+      if (scoped) fp = createHash('sha256').update(`${fp}\0${session.join('\0')}`).digest('hex');
       if (state.passFingerprint === fp) {
         return state.passEmpty ? { decision: 'allow' } : { decision: 'allow', checks: [{ name: 'definition-of-done', skipped: 'unchanged since last passing run' }] };
       }
       repos = collectChanges(git, projectRoot(ctx), scans);
+      if (repos && scoped) repos = scopeToSession(repos, session);
     }
     if (!repos) return { decision: 'allow' };
     const top = repos[0].root;
     const { files, present, hash } = summarise(repos);
     if (files.length === 0) {
-      if (state.blocks > 0 || state.signature || fp) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0, ...(fp && { passFingerprint: fp, passEmpty: true }) }, opts.stateFile);
+      if (state.blocks > 0 || state.signature || fp) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0, ...(fp && { passFingerprint: fp, passEmpty: true }), ...(state.packages && { packages: state.packages }) }, opts.stateFile);
       return { decision: 'allow' };
     }
+
+    /** @type {Record<string, string>} */
+    const packages = { ...state.packages };
+    /** Save state, always carrying the per-package pass cache forward. @param {object} next */
+    const persist = (next) => saveState(ctx, { ...next, ...(Object.keys(packages).length > 0 && { packages }) }, opts.stateFile);
 
     /** @type {string[]} */
     const failures = [];
@@ -340,7 +410,31 @@ export async function runDod(ctx, opts = {}) {
       reasons.push(`Branch rule: ${v}`);
     }
 
-    if (state.lastPassHash === hash) {
+    if (scoped) {
+      // Per package and check: only units whose content hash changed since their last pass run.
+      const units = checkUnits(selectPieces(ctx.getPieces(), { event, changedFiles: present }).filter((p) => p.check), present, top);
+      const stale = units.filter((u) => packages[u.key] !== u.hash);
+      if (stale.length < units.length || units.length === 0) checks.push({ name: 'definition-of-done', skipped: 'unchanged since last passing run' });
+      for (const u of stale) {
+        const gate = await runChecks([u.piece], u.files, { root: top, timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline });
+        skipped.push(...gate.skipped.map((x) => `${x.pieceId} (\`${x.command}\` in ${slash(relative(top, x.dir)) || '.'})`));
+        let failed = false;
+        for (const r of gate.results) {
+          const dir = slash(relative(top, r.dir)) || '.';
+          checks.push({ name: r.pieceId, command: r.command, dir, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut });
+          if (r.exitCode === 0) continue;
+          failed = true;
+          failures.push(`check:${r.pieceId}:${dir}`);
+          const why = r.timedOut ? 'timed out' : `exited with code ${r.exitCode}`;
+          reasons.push(`Check failed (${r.pieceId}): \`${r.command}\` in ${dir} ${why}.\n${tail(r.output, OUTPUT_LINES)}`);
+        }
+        if (!failed && gate.skipped.length === 0) {
+          delete packages[u.key]; // re-insert so the newest passes are last when the cache is capped
+          packages[u.key] = u.hash;
+        }
+      }
+      for (const k of Object.keys(packages).slice(0, Math.max(0, Object.keys(packages).length - MAX_PACKAGE_ENTRIES))) delete packages[k];
+    } else if (state.lastPassHash === hash) {
       checks.push({ name: 'definition-of-done', skipped: 'unchanged since last passing run' });
     } else {
       const pieces = selectPieces(ctx.getPieces(), { event, changedFiles: present }).filter((p) => p.check);
@@ -361,10 +455,10 @@ export async function runDod(ctx, opts = {}) {
       : undefined;
     if (failures.length === 0) {
       if (incomplete) {
-        if (state.blocks > 0 || state.signature) saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 }, opts.stateFile);
+        if (scoped || state.blocks > 0 || state.signature) persist({ lastPassHash: state.lastPassHash, signature: null, blocks: 0 });
         return { decision: 'allow', checks, escalation: incomplete, systemMessage: incomplete };
       }
-      saveState(ctx, { lastPassHash: hash, signature: null, blocks: 0, ...(fp && { passFingerprint: fp, passEmpty: false }) }, opts.stateFile);
+      persist({ lastPassHash: scoped ? state.lastPassHash : hash, signature: null, blocks: 0, ...(fp && { passFingerprint: fp, passEmpty: false }) });
       return { decision: 'allow', checks };
     }
 
@@ -372,11 +466,11 @@ export async function runDod(ctx, opts = {}) {
     const signature = createHash('sha256').update([...failures].sort().join('\n') + (opts.repo ? `\n${hash}` : '')).digest('hex');
     const prior = state.signature === signature ? state.blocks : 0;
     if ((opts.repo || ctx.data.stopHookActive === true) && prior >= MAX_DOD_ATTEMPTS) {
-      saveState(ctx, { lastPassHash: state.lastPassHash, signature: null, blocks: 0 }, opts.stateFile);
+      persist({ lastPassHash: state.lastPassHash, signature: null, blocks: 0 });
       const reason = `Definition of Done still failing after ${MAX_DOD_ATTEMPTS} blocked attempts — stop and ${ctx.escalateTo ?? DEFAULT_ESCALATE_TO}`;
       return { decision: 'allow', checks, escalation: reason, systemMessage: reason };
     }
-    saveState(ctx, { lastPassHash: state.lastPassHash, signature, blocks: prior + 1 }, opts.stateFile);
+    persist({ lastPassHash: state.lastPassHash, signature, blocks: prior + 1 });
     return {
       decision: 'block',
       reason: `Definition of Done is not met:\n\n${reasons.join('\n\n')}\n\n${opts.repo ? 'Fix these and push again.' : 'Fix these and stop again.'}${incomplete ? `\n\n${incomplete}` : ''}`,

@@ -24,7 +24,7 @@ flowchart LR
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
 | `core/hooks/core-adapter.js` | Built-in adapter: `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
 | `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). |
-| `core/hooks/dod.js` | Definition-of-Done gate: change detection, branch rule, loop guard. |
+| `core/hooks/dod.js` | Definition-of-Done gate: change detection, session scoping, per-package cache, branch rule, loop guard. |
 | `core/hooks/session-files.js` | Per-session list of files edited (`session-files.json`): `sessionFiles(ctx)` is what the gate reads. |
 | `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`. |
 | `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff, post one comment. |
@@ -50,11 +50,15 @@ Pieces are markdown files with YAML frontmatter (`id`, `events`, optional `paths
 
 `task.closing` scans the repo and its initialised submodules with a few cheap `git status` calls, fingerprints the state, and allows immediately when nothing changed. Otherwise it runs each matching piece's `check` in the nearest package directory, caches the passing diff hash (an unchanged diff is not re-checked), and blocks with the failing output tail. The branch rule blocks unpushed commits on `master`/`main`. The same checks re-run for a PR's files on `pr.changed`.
 
+**Session scoping.** When the session has tracked files (`sessionFiles(ctx)`, see below), the gate only considers changed files the session edited; unrelated dirty files and packages are ignored, and the branch rule only looks at repos holding a session file. With no tracked files (hook installed mid-session, no `session_id`) it falls back to every changed file. `pr.changed` never scopes: it uses the PR's full file list and its own `dod-pr.json`.
+
+**Per-package cache.** In scoped mode a pass is cached per package and check in `.bep/dod.json` under `packages`: key `<package dir relative to the top repo>\0<piece id>` (a piece with no `paths` is the unit `.`), value the sha256 of that unit's changed-file contents plus the check. Only units whose hash changed run; passes are saved even when a sibling fails, failed or deadline-skipped units are never cached, and the map is capped at 200 entries. The cheap whole-tree fingerprint still short-circuits a repeat Stop (it also covers the session's file list). Stop's repo scan is made once in `runHook` and passed to the gate as `ctx.scans`.
+
 Loop guards: consecutive identical blocks are counted per concern (Definition of Done, pending plans, PR); on the third while `stop_hook_active`, the gate allows and records an escalation naming `escalateTo`.
 
 ## Session files
 
-`runHook` keeps `<state dir>/session-files.json`, keyed by the payload `session_id`. On PostToolUse `Write`/`Edit`/`MultiEdit` it records the absolute `file_path` (with `agent_id`/`agent_type` when the payload has them). At the session's first event it snapshots the dirty paths across the repo and submodules; on Stop, paths dirty now but absent from that snapshot are added as `bash` files (formatters, `git mv`). Sessions expire after 7 days and each keeps at most 2000 files. `sessionFiles(ctx)` returns the paths, `sessionFileEntries(ctx)` adds attribution. Tracking never affects a hook decision, and the gate does not use it yet. The snapshot is taken after the first tool ran, so a Bash change made by that very first call is not attributed.
+`runHook` keeps `<state dir>/session-files.json`, keyed by the payload `session_id`. On PostToolUse `Write`/`Edit`/`MultiEdit` it records the absolute `file_path` (with `agent_id`/`agent_type` when the payload has them). At the session's first event it snapshots the dirty paths across the repo and submodules; on Stop, paths dirty now but absent from that snapshot are added as `bash` files (formatters, `git mv`). Sessions expire after 7 days and each keeps at most 2000 files. `sessionFiles(ctx)` returns the paths, `sessionFileEntries(ctx)` adds attribution. Tracking itself never affects a hook decision; the Definition-of-Done gate reads `sessionFiles(ctx)` to scope its checks (see Gates). The snapshot is taken after the first tool ran, so a Bash change made by that very first call is not attributed.
 
 ## Plans
 

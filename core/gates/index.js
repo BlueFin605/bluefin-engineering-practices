@@ -60,7 +60,7 @@ function isProjectDir(dir) {
  * @param {string} root Absolute root.
  * @returns {string|null}
  */
-function resolveProjectDir(file, root) {
+export function resolveProjectDir(file, root) {
   let dir = dirname(file);
   for (;;) {
     if (isProjectDir(dir)) return dir;

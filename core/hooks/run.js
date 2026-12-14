@@ -113,24 +113,28 @@ async function loadAdapter(a) {
  * Keep the per-session edited-file list current (see session-files.js): record Write/Edit/MultiEdit,
  * snapshot dirty paths at the session's first event, and on Stop attribute what became dirty since.
  * Never throws: a fault here must not affect the hook's decision.
+ * Returns the repo scan it made (when it made one), so Stop's Definition-of-Done gate can reuse it.
  * @param {string} hookType
  * @param {Record<string, any>} payload
  * @param {import('./session-files.js').SessionCtx} ctx
  * @param {import('./dod.js').GitRunner} git
+ * @returns {import('./dod.js').RepoScan[]|undefined}
  */
 function trackSessionFiles(hookType, payload, ctx, git) {
   try {
-    if (typeof payload.session_id !== 'string' || !payload.session_id) return;
+    if (typeof payload.session_id !== 'string' || !payload.session_id) return undefined;
     if (hookType === 'PostToolUse') recordEdit(ctx, payload);
     const first = !hasBaseline(ctx);
-    if (!first && hookType !== 'Stop') return;
+    if (!first && hookType !== 'Stop') return undefined;
     const scans = scanRepos(git, ctx.cwd);
-    if (!scans) return;
+    if (!scans) return undefined;
     const dirty = takeSnapshot(scans);
     if (first) recordSnapshot(ctx, dirty);
     else finalizeSession(ctx, dirty);
+    return scans;
   } catch (err) {
     process.stderr.write(`bep: session file tracking failed: ${err instanceof Error ? err.message : err}\n`);
+    return undefined;
   }
 }
 
@@ -169,7 +173,7 @@ export async function runHook(hookType, payload, config = {}) {
     return { output: null, exitCode: 0 };
   }
 
-  trackSessionFiles(hookType, payload, { cwd, projectDir, stateDir, payload }, config.git ?? defaultGit);
+  const scans = trackSessionFiles(hookType, payload, { cwd, projectDir, stateDir, payload }, config.git ?? defaultGit);
 
   /** @type {import('../loader/index.js').Piece[]|undefined} */
   let pieces;
@@ -187,7 +191,7 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
