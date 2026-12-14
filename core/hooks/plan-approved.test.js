@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseConfig } from './config.js';
+import { readFileSync } from 'node:fs';
 import { defaultHandlers } from './handlers.js';
 
 const DIR = 'aidlc/spaces/default/intents/x/inception/delivery-planning';
@@ -47,7 +48,8 @@ const writePlan = (text = PLAN) => {
 };
 
 /** Mock Jira: status per key, transitions list (or per-key lists), call log. */
-function mockJira({ statuses = {}, transitions = TRANSITIONS, transitionsByKey = {} } = {}) {
+function mockJira({ statuses = {}, transitions = TRANSITIONS, transitionsByKey = {}, failCreate = false } = {}) {
+  let nextKey = 100;
   /** @type {Array<{method: string, path: string, body?: any}>} */
   const calls = [];
   const fetch = async (url, init) => {
@@ -59,6 +61,12 @@ function mockJira({ statuses = {}, transitions = TRANSITIONS, transitionsByKey =
     if ((m = /\/issue\/([A-Z]+-\d+)\?fields=status/.exec(path))) return json({ fields: { status: { name: statuses[m[1]] ?? 'Backlog' } } });
     if (method === 'GET' && (m = /\/issue\/([A-Z]+-\d+)\/transitions$/.exec(path))) return json({ transitions: transitionsByKey[m[1]] ?? transitions });
     if (method === 'POST' && /\/transitions$/.test(path)) return { ok: true, status: 204, text: async () => '' };
+    if (method === 'POST' && /\/issue$/.test(path)) {
+      if (failCreate) return { ok: false, status: 500, text: async () => 'boom' };
+      return { ok: true, status: 201, text: async () => JSON.stringify({ key: `BEP-${nextKey++}` }) };
+    }
+    if (method === 'GET' && /\/search\/jql/.test(path)) return json({ issues: [] });
+    if (method === 'PUT') return { ok: true, status: 204, text: async () => '' };
     return { ok: false, status: 404, text: async () => '{}' };
   };
   return { fetch, calls };
@@ -69,7 +77,7 @@ const approve = (jira, data = { recordDir: 'aidlc/spaces/default/intents/x' }) =
     event: 'plan.approved', data, payload: {}, cwd, stateDir: join(cwd, '.bep'), getPieces: () => [],
     jira: jira && { site: 'https://x.atlassian.net', credential: 'c', getAuth: () => 'Basic zzz', ...jira },
   });
-const moved = (calls) => calls.filter((c) => c.method === 'POST').map((c) => c.path.match(/BEP-\d+/)[0] + ':' + c.body.transition.id);
+const moved = (calls) => calls.filter((c) => c.method === 'POST' && /transitions$/.test(c.path)).map((c) => c.path.match(/BEP-\d+/)[0] + ':' + c.body.transition.id);
 
 describe('plan.approved', () => {
   it('moves claude work and its parents to Ready, looking transitions up per issue', async () => {
@@ -159,14 +167,10 @@ describe('plan.approved', () => {
     expect(moved(calls)).toContain('BEP-3:11');
   });
 
-  it('escalates when plan.yaml is missing or has no keys', async () => {
+  it('escalates when plan.yaml is missing', async () => {
     const { fetch, calls } = mockJira();
     const missing = await approve({ fetch });
     expect(missing.escalation).toContain('run the sync first');
-    writePlan(PLAN.replace(/, key: BEP-\d+/g, '').replace(/ {4}key: BEP-\d+\n/g, ''));
-    const unkeyed = await approve({ fetch });
-    expect(unkeyed.decision).toBe('allow');
-    expect(unkeyed.escalation).toContain('run the sync first');
     expect(calls).toEqual([]);
   });
 
@@ -226,5 +230,81 @@ describe('--jira-config', () => {
     c = parseConfig(['--jira-config', 'cfg.json', '--jira-config-path', 'a.b'], {}, cwd);
     expect(c.jira).toBeUndefined();
     expect(c.jiraProblem).toMatch(/no "a\.b" block/);
+  });
+});
+
+const UNKEYED = `project: BEP
+initiative: init-x
+spec: s.md
+epic: { title: E, description: d }
+stories:
+  - title: S1
+    scope: s
+    tasks:
+      - { title: A, description: d, files: [], acceptance: [a], owner: claude }
+`;
+const planOnDisk = () => readFileSync(join(cwd, DIR, 'plan.yaml'), 'utf8');
+
+describe('plan.approved without keys runs the sync itself', () => {
+  it('syncs, writes keys back, then moves the new Backlog tickets to Ready', async () => {
+    writePlan(UNKEYED);
+    const { fetch, calls } = mockJira();
+    const r = await approve({ fetch });
+    expect(r.escalation).toBeUndefined();
+    expect(planOnDisk()).toContain('BEP-100');
+    expect(calls.some((c) => c.method === 'POST' && /\/issue$/.test(c.path))).toBe(true);
+    expect(moved(calls).length).toBeGreaterThan(0);
+    expect(moved(calls).every((m) => m.endsWith(':11'))).toBe(true);
+  });
+
+  it('escalates with the sync error and moves nothing when the sync fails', async () => {
+    writePlan(UNKEYED);
+    const { fetch, calls } = mockJira({ failCreate: true });
+    const r = await approve({ fetch });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('sync failed');
+    expect(r.escalation).toMatch(/500|boom/);
+    expect(moved(calls)).toEqual([]);
+  });
+
+  it('escalates with the validation errors and does not sync an invalid plan', async () => {
+    writePlan('epic: {}\n');
+    const { fetch, calls } = mockJira();
+    const r = await approve({ fetch });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('invalid');
+    expect(r.escalation).toContain('- ');
+    expect(calls).toEqual([]);
+  });
+
+  it('leaves an already-keyed plan alone: no sync, only moves', async () => {
+    writePlan();
+    const { fetch, calls } = mockJira();
+    await approve({ fetch });
+    expect(calls.some((c) => c.method === 'POST' && /\/issue$/.test(c.path))).toBe(false);
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    expect(planOnDisk()).toBe(PLAN);
+  });
+
+it('tells the human and the model when the initiative is unconfirmed, and moves nothing', async () => {
+    writePlan(UNKEYED);
+    const { fetch, calls } = mockJira();
+    const r = await defaultHandlers['plan.approved']({
+      event: 'plan.approved', data: { recordDir: 'aidlc/spaces/default/intents/x' }, payload: {}, cwd, stateDir: join(cwd, '.bep'), getPieces: () => [],
+      jira: { site: 'https://x.atlassian.net', credential: 'c', getAuth: () => 'Basic zzz', fetch },
+      repos: [{ project: 'BEP', active: 'init-other' }],
+    });
+    expect(r.decision).toBe('allow');
+    expect(r.escalation).toContain('not confirmed');
+    expect(r.systemMessage).toContain('Ask the human which initiative');
+    expect(r.additionalContext).toContain('Ask the human which initiative');
+    expect(moved(calls)).toEqual([]);
+  });
+
+  it('tells the human and the model when the sync fails', async () => {
+    writePlan(UNKEYED);
+    const r = await approve({ fetch: mockJira({ failCreate: true }).fetch });
+    expect(r.systemMessage).toContain('sync failed');
+    expect(r.additionalContext).toContain('sync failed');
   });
 });

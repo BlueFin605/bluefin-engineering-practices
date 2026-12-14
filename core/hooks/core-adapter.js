@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { tokenize } from '../shell.js';
 import { GH_TIMEOUT_MS, execWithRetry } from './retry.js';
 
@@ -24,11 +24,11 @@ const nativePath = (p) => (process.platform === 'win32' ? p.replace(/^\/([a-zA-Z
  * Walk the command's segments tracking `cd <dir>`, and find a PR-affecting git/gh invocation.
  * @param {string} command
  * @param {string} cwd
- * @returns {{kind: 'create'|'push', dir: string}|undefined} `create` wins over `push`.
+ * @returns {{kind: 'create'|'push', dir: string, refs?: string[]}|undefined} `create` wins over `push`; a push carries its non-flag arguments (`refs`: remote, then refspecs).
  */
 export function findPrCommand(command, cwd) {
   let dir = cwd;
-  /** @type {{kind: 'create'|'push', dir: string}|undefined} */
+  /** @type {{kind: 'create'|'push', dir: string, refs: string[]}|undefined} */
   let push;
   for (const tokens of tokenize(command)) {
     if (tokens[0] === 'cd' && tokens[1] && tokens[1] !== '-') {
@@ -54,7 +54,7 @@ export function findPrCommand(command, cwd) {
       const refs = rest.slice(1).filter((t) => !t.startsWith('-'));
       const tagsOnly = flags.includes('--tags') && refs.length <= 1;
       if (flags.some((f) => f === '--delete' || f === '-d' || f === '--dry-run' || f === '-n') || tagsOnly || refs.slice(1).some((r) => r.startsWith(':'))) continue;
-      push = { kind: 'push', dir: where };
+      push = { kind: 'push', dir: where, refs };
     }
   }
   return push;
@@ -71,28 +71,49 @@ function stdoutOf(response) {
  * Built-in adapter: maps Claude Code hook types to the neutral events every
  * project shares. Project adapters (e.g. plan lifecycle) are loaded alongside via `--adapter`.
  *
- * - `Stop` becomes `task.closing`.
+ * - `SessionStart` becomes `session.started {source, repoDir}`.
+ * - `Stop` becomes `task.closing`; `SubagentStop` becomes `task.closing {agentId, agentType}` (gate that subagent's files only).
+ *   `SubagentStart` maps to nothing (it only registers the running subagent).
+ * - `PreToolUse` Bash running `git push` (same exclusions) becomes `push.requested {repoDir, refs}`; its handler may deny.
  * - `PostToolUse` Bash running `gh pr create`, or `git push` on a branch with an open PR,
  *   becomes `pr.changed {repoDir, pr, url}`. Never throws. Transient `gh` failures are retried; a branch with no PR emits
  *   nothing, but any other `gh` failure emits `pr.changed {repoDir, unavailable: reason}` so the handler can say the review was skipped.
  *
- * @param {string} hookType `Stop` or `PostToolUse`.
+ * @param {string} hookType `Stop`, `PostToolUse` or `PreToolUse`.
  * @param {Record<string, any>} payload Hook JSON from stdin.
  * @param {{exec?: Exec, deadline?: number, sleep?: (ms: number) => void}} [opts] `exec` runs `gh` synchronously and `sleep`
  *   paces its retries (tests inject both); `deadline` is the hook's absolute deadline.
  * @returns {Array<{event: string, data: Record<string, any>}>}
  */
 export function mapEvents(hookType, payload, opts = {}) {
+  if (hookType === 'SessionStart') {
+    const repoDir = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+    return [{ event: 'session.started', data: { repoDir, ...(typeof payload.source === 'string' && { source: payload.source }) } }];
+  }
   if (hookType === 'Stop') {
     return [{ event: 'task.closing', data: { stopHookActive: payload.stop_hook_active === true } }];
   }
-  if (hookType !== 'PostToolUse' || payload.tool_name !== 'Bash') return [];
+  if (hookType === 'SubagentStop') {
+    // A subagent finishing closes its own task: same event, scoped to that subagent's files by `agentId`.
+    const agentId = typeof payload.agent_id === 'string' && payload.agent_id ? payload.agent_id : undefined;
+    if (!agentId) return [];
+    return [{ event: 'task.closing', data: { stopHookActive: payload.stop_hook_active === true, agentId, ...(typeof payload.agent_type === 'string' && { agentType: payload.agent_type }) } }];
+  }
+  if (hookType === 'PostToolUse' && ['Write', 'Edit', 'MultiEdit'].includes(payload.tool_name)) {
+    // A written plan.yaml is validated, synced and reviewed at once; the handler ignores files that are not pending.
+    const p = payload.tool_input?.file_path;
+    if (typeof p !== 'string' || basename(p.replace(/\\/g, '/')) !== 'plan.yaml') return [];
+    const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+    return [{ event: 'plan.written', data: { file: resolve(cwd, p).replace(/\\/g, '/') } }];
+  }
+  if ((hookType !== 'PostToolUse' && hookType !== 'PreToolUse') || payload.tool_name !== 'Bash') return [];
   const command = payload.tool_input?.command;
   if (typeof command !== 'string' || !/\b(gh|git)\b/.test(command)) return [];
   const exec = opts.exec ?? defaultExec;
   try {
     const found = findPrCommand(command, typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd());
     if (!found) return [];
+    if (hookType === 'PreToolUse') return found.kind === 'push' ? [{ event: 'push.requested', data: { repoDir: found.dir, refs: found.refs ?? [] } }] : [];
     if (found.kind === 'create') {
       const m = PR_URL.exec(stdoutOf(payload.tool_response));
       if (m) return [{ event: 'pr.changed', data: { repoDir: found.dir, pr: Number(m[2]), url: m[0] } }];

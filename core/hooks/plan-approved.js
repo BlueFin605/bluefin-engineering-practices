@@ -5,6 +5,8 @@ import { createJiraClient, DEFAULT_REQUEST_TIMEOUT_MS } from '../jira/client.js'
 import { getAuthHeader } from '../jira/credential.js';
 import { projectRoot } from '../state.js';
 import { remaining } from './limits.js';
+import { planInitiatives, planRepos, syncPlanFile } from './plan-sync.js';
+import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
 
 const BACKLOG = 'Backlog';
 const READY = 'Ready';
@@ -50,12 +52,29 @@ function planTargets(plan) {
  * @returns {Promise<import('./handlers.js').HandlerResult>}
  */
 export async function planApproved(ctx) {
-  const { recordDir, planYamlPath } = ctx.data;
-  const rel = typeof planYamlPath === 'string' && planYamlPath
+  const result = await approve(ctx);
+  const rel = planLocation(ctx.data);
+  const abs = rel ? resolve(projectRoot(ctx), rel) : undefined;
+  const repos = abs ? planRepos(ctx, abs) : [];
+  const initiatives = abs ? planInitiatives([abs]) : [];
+  return { ...result, ...(repos.length > 0 && { repos }), ...(initiatives.length > 0 && { initiatives }) };
+}
+
+/** @param {Record<string, any>} data @returns {string|undefined} The plan.yaml path the event names or implies. */
+function planLocation({ recordDir, planYamlPath }) {
+  return typeof planYamlPath === 'string' && planYamlPath
     ? planYamlPath
     : typeof recordDir === 'string' && recordDir
       ? join(recordDir, 'inception', 'delivery-planning', 'plan.yaml')
       : undefined;
+}
+
+/**
+ * @param {import('./handlers.js').HandlerContext} ctx
+ * @returns {Promise<import('./handlers.js').HandlerResult>}
+ */
+async function approve(ctx) {
+  const rel = planLocation(ctx.data);
   if (!rel) return { decision: 'allow', escalation: 'plan approved but the event has no plan.yaml location' };
   const file = resolve(projectRoot(ctx), rel);
   /** @type {any} */
@@ -67,9 +86,30 @@ export async function planApproved(ctx) {
       return { decision: 'allow', escalation: `plan approved but ${rel} cannot be read: ${err instanceof Error ? err.message : err}` };
     }
   }
-  const targets = planTargets(plan);
+  let targets = planTargets(plan);
+  /** @type {string[]} */
+  const notes = [];
   if (targets.length === 0) {
-    return { decision: 'allow', escalation: 'plan approved but plan.yaml has no Jira keys; run the sync first' };
+    if (!existsSync(file)) return { decision: 'allow', escalation: 'plan approved but plan.yaml is missing; write it and run the sync first' };
+    const v = validatePlanFile(file);
+    if (!v.ok) {
+      return { decision: 'allow', escalation: `plan approved but ${rel} is invalid, so it was not synced; tickets were not moved:\n${(v.errors ?? []).map((e) => '- ' + e).join('\n')}` };
+    }
+    if (!ctx.jira?.site || !ctx.jira.credential) {
+      return { decision: 'allow', escalation: `plan approved but plan.yaml has no Jira keys and ${ctx.jiraProblem ? `there is a Jira config problem: ${ctx.jiraProblem}` : 'Jira is not configured (--jira-config or a "jira" key in BEP_CONFIG)'}; run the sync first` };
+    }
+    const sync = await syncPlanFile(ctx, file, rel);
+    notes.push(...sync.escalations);
+    if (sync.deferred) return { decision: 'allow', escalation: [`plan approved but the hook deadline was reached during the Jira sync of ${rel}; run the sync and move the tickets by hand`, ...notes].join('; '), systemMessage: `plan approved: Jira sync of ${rel} did not finish before the hook deadline` };
+    if (sync.needsInitiative) return loud(`plan approved but the initiative in ${rel} is not confirmed, so it was not synced and tickets were not moved. Ask the human which initiative, then sync:\n${sync.error}`, notes);
+    if (!sync.ok) return loud(`plan approved but plan.yaml has no Jira keys and the sync failed: ${sync.error}; tickets were not moved`, notes);
+    try {
+      plan = parse(readFileSync(file, 'utf8'));
+    } catch (err) {
+      return { decision: 'allow', escalation: `plan approved but ${rel} cannot be read after the sync: ${err instanceof Error ? err.message : err}` };
+    }
+    targets = planTargets(plan);
+    if (targets.length === 0) return { decision: 'allow', escalation: 'plan approved but plan.yaml still has no Jira keys after the sync; run the sync first' };
   }
   if (!ctx.jira?.site || !ctx.jira.credential) {
     return { decision: 'allow', escalation: `plan approved but ${ctx.jiraProblem ? `Jira config problem: ${ctx.jiraProblem}` : 'Jira is not configured (--jira-config or a "jira" key in BEP_CONFIG)'}; tickets were not moved` };
@@ -110,7 +150,7 @@ export async function planApproved(ctx) {
   /** @type {import('./handlers.js').HandlerResult} */
   const result = { decision: 'allow', checks };
   /** @type {string[]} */
-  const problems = [];
+  const problems = [...notes];
   if (failed.length > 0) {
     problems.push(`could not move ${failed.length} ticket(s): ${failed.map((c) => `${c.key} -> ${c.to} (${c.error})`).join('; ')}`);
   }
@@ -121,4 +161,15 @@ export async function planApproved(ctx) {
   }
   if (problems.length > 0) result.escalation = problems.join('; ');
   return result;
+}
+
+/**
+ * An approval that did nothing must not be silent: besides the logged escalation, tell the human
+ * (systemMessage) and the model (additionalContext, which PostToolUse delivers).
+ * @param {string} message
+ * @param {string[]} notes
+ * @returns {import('./handlers.js').HandlerResult}
+ */
+function loud(message, notes) {
+  return { decision: 'allow', escalation: [message, ...notes].join('; '), systemMessage: message, additionalContext: message };
 }

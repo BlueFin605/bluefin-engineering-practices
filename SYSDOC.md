@@ -6,7 +6,7 @@ Practices as markdown pieces, plus the Claude Code hooks that load and enforce t
 
 ```mermaid
 flowchart LR
-    CC["Claude Code hook<br/>Stop / PostToolUse"] --> CLI["hooks/cli.js<br/>config + stdin"]
+    CC["Claude Code hook<br/>SessionStart / PreToolUse / PostToolUse<br/>SubagentStart / SubagentStop / Stop"] --> CLI["hooks/cli.js<br/>config + stdin"]
     CLI --> RUN["hooks/run.js<br/>runHook"]
     RUN --> AD["adapters<br/>payload to events"]
     AD --> H["handlers<br/>one per event"]
@@ -19,27 +19,33 @@ flowchart LR
 
 | Path | Role |
 |---|---|
-| `core/hooks/stop.js`, `post-tool-use.js` | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
+| `core/context-size.js` | Generic context-size measurer: tokens (API count, else chars / 4) for files, globs, `@` import chains and skill descriptions, grouped. |
+| `core/hooks/stop.js`, `post-tool-use.js`, `pre-tool-use.js` (plus the session and subagent scripts below) | Entry scripts. Exit at once when `BEP_REVIEWER=1`, so the reviewer's own session is never gated or logged. |
 | `core/hooks/cli.js`, `config.js` | Read stdin and options (CLI plus `BEP_CONFIG`); any error fails open with a `systemMessage` and exit is always 0. A bad `--jira-config` only disables Jira, reported once. |
 | `core/hooks/run.js` | `runHook`: map events, dispatch, log, merge results, build the response. |
-| `core/hooks/core-adapter.js` | Built-in adapter: `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
-| `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). |
-| `core/hooks/dod.js` | Definition-of-Done gate: change detection, branch rule, loop guard. |
-| `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`. |
-| `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff, post one comment. |
+| `core/hooks/core-adapter.js` | Built-in adapter: `SessionStart` to `session.started`; `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`; `PreToolUse` `git push` to `push.requested`. |
+| `core/hooks/push-guard.js` | `push.requested`: resolves the branch being pushed and denies the push when its PR has merged and none is open; fails open when `gh` fails. |
+| `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). The plan review posts its verdict on the Epic (findings as `[item] message`); the created comment id is logged as a `plan-comment` check, and a failed post is returned as a `systemMessage` on both the Stop and `plan.written` paths. |
+| `core/hooks/dod.js` | Definition-of-Done gate: change detection, session scoping, per-package cache, branch rule, loop guard. |
+| `core/hooks/agents.js`, `subagent-start.js`, `subagent-stop.js` | Running-subagent registry (`agents.json`) and the `SubagentStart`/`SubagentStop` entry scripts. |
+| `core/hooks/session-start.js`, `session-audit.js` | `SessionStart` entry script and the `session.started` handler: per-repo audit (at most once per 24 h, `repo-audit.json`), never blocks; `auditAdvisory` feeds the `pr.changed` comment. |
+| `core/hooks/session-files.js` | Per-session list of files edited (`session-files.json`): `sessionFiles(ctx)` is what the gate reads. |
+| `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`; runs the sync itself when the plan has no keys. |
+| `core/hooks/plan-sync.js` | Shared Jira sync step (`syncPlanFile`) and `reviews.json` state (`syncedHash`), used by the plan review and `plan.approved`. |
+| `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff (even when a check failed), post one comment. |
 | `core/hooks/limits.js` | Default timeouts and deadline helper. |
 | `core/loader/` | Parses pieces and selects them by event and changed paths. |
 | `core/gates/` | Runs piece checks with per-check timeout and the run deadline. |
 | `core/reviewer.js` | One `claude -p` run per review, structured output. |
 | `core/jira/` | Small Jira REST client and credential lookup. |
 | `core/state.js` | Atomic JSON state files (temp file plus rename), since hooks may run in parallel. |
-| `core/log.js`, `log-summary.js` | JSONL event log and its Markdown report. |
+| `core/log.js`, `log-summary.js`, `log-tag.js` | JSONL event log, its Markdown report, and the CLI that tags a logged block as a false or true positive (appends a `tag` line; the report joins tags to blocks by `ts`). |
 | `adapters/aidlc/` | Optional adapter for the AI-DLC workflow (see its README). |
 | `practices/` | The pieces: `definition-of-done/`, `work-breakdown/` (plus validator, schema, Jira sync). |
 
 ## Events
 
-Four neutral events: `plan.drafted`, `plan.approved`, `task.closing`, `pr.changed`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
+Seven neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `session.started`, `plan.drafted`, `plan.written`, `plan.approved`, `task.closing`, `pr.changed`, `push.requested`; the AI-DLC adapter adds `work.scoped`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
 
 ## Loader
 
@@ -47,17 +53,37 @@ Pieces are markdown files with YAML frontmatter (`id`, `events`, optional `paths
 
 ## Gates
 
-`task.closing` scans the repo and its initialised submodules with a few cheap `git status` calls, fingerprints the state, and allows immediately when nothing changed. Otherwise it runs each matching piece's `check` in the nearest package directory, caches the passing diff hash (an unchanged diff is not re-checked), and blocks with the failing output tail. The branch rule blocks unpushed commits on `master`/`main`. The same checks re-run for a PR's files on `pr.changed`.
+`task.closing` scans the repo and its initialised submodules with a few cheap `git status` calls, fingerprints the state, and allows immediately when nothing changed. Otherwise it runs each matching piece's `check` (lint by default; the unit-test suites are `pr.changed` pieces, so Stop never runs `npm test`) in the nearest package directory, caches the passing diff hash (an unchanged diff is not re-checked), and blocks with the failing output tail. The branch rule blocks unpushed commits on `master`/`main`. The same checks re-run for a PR's files on `pr.changed`, followed by the `pr.changed` pieces that carry a check (unit tests).
+
+**Session scoping.** When the session has tracked files (`sessionFiles(ctx)`, see below), the gate only considers changed files the session edited; unrelated dirty files and packages are ignored, and the branch rule only looks at repos holding a session file. With no tracked files (hook installed mid-session, no `session_id`) it falls back to every changed file. `pr.changed` never scopes: it uses the PR's full file list and its own `dod-pr.json`.
+
+**Per-package cache.** In scoped mode a pass is cached per package and check in `.bep/dod.json` under `packages`: key `<package dir relative to the top repo>\0<piece id>` (a piece with no `paths` is the unit `.`), value the sha256 of that unit's changed-file contents plus the check. Only units whose hash changed run; passes are saved even when a sibling fails, failed or deadline-skipped units are never cached, and the map is capped at 200 entries. The cheap whole-tree fingerprint still short-circuits a repeat Stop (it also covers the session's file list). A SubagentStop gate keeps its own loop-guard and cache state in `.bep/dod-agent-<agentId>.json` (id reduced to filename-safe characters), so it never shares counters with the main agent or another subagent; the file is deleted as soon as that agent is no longer blocked (clean stop, escape, or no files). Stop's repo scan is made once in `runHook` and passed to the gate as `ctx.scans`.
+
+**Stop versus PR check.** Stop (`task.closing`) is the fast, per-turn gate: session-scoped, lint only, never `npm test`. The pull-request check (`pr.changed`) is the slow one: it re-runs the `task.closing` checks over the PR's full file list, then runs the `pr.changed` pieces that carry a check (unit tests), then the review. Both record a failure and block; a failing check does not stop the review from running.
 
 Loop guards: consecutive identical blocks are counted per concern (Definition of Done, pending plans, PR); on the third while `stop_hook_active`, the gate allows and records an escalation naming `escalateTo`.
 
+## Session files
+
+`runHook` keeps `<state dir>/session-files.json`, keyed by the payload `session_id`. On PostToolUse `Write`/`Edit`/`MultiEdit` it records the absolute `file_path` (with `agent_id`/`agent_type` when the payload has them). At the session's first event (`SessionStart` when that hook is registered, else the first tool call) it snapshots the dirty paths across the repo and submodules; on Stop, paths dirty now but absent from that snapshot are added as `bash` files (formatters, `git mv`). Sessions expire after 7 days and each keeps at most 2000 files. `sessionFiles(ctx)` returns the paths, `sessionFileEntries(ctx)` adds attribution. Tracking itself never affects a hook decision; the Definition-of-Done gate reads `sessionFiles(ctx)` to scope its checks (see Gates). Without a `SessionStart` hook the snapshot is taken after the first tool ran, so a Bash change made by that very first call is not attributed.
+
+## Subagents
+
+`SubagentStart` adds the payload's `agent_id` to `<state dir>/agents.json` (per session); `SubagentStop` runs `task.closing` with `data.agentId`, so the gate checks only the files `session-files.json` attributes to that agent, and removes it from the registry unless the gate blocked it. On the main `Stop`, files last edited by a still-running subagent are split out: the gate blocks only on the agent's own files, and runs the checks on the subagent's files without caching or blocking. A failure there yields decision `deferred` (allow plus a `systemMessage`), logged as `deferred` and counted by `log-summary.js`. Agents with no stop event after 6 hours stop counting as running. Subagent tracking never changes the hook decision on a fault; it fails open like the rest.
+
 ## Plans
 
-`plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.approved` later moves the tickets to `Ready`; tasks for the human owner go to a waiting state instead (labelled `human`, or the BEP_CONFIG `humanLabel`).
+`plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.written` (PostToolUse `Write`/`Edit`/`MultiEdit` of a pending `plan.yaml`) runs the same validate, sync and review at once, so keys exist before approval; PostToolUse cannot block, so errors and must-fix findings come back as `additionalContext`, and the plan stays pending for the Stop backstop (which skips unchanged work). Every sync (Stop, `plan.written`, `plan.approved`) first checks the initiative (`core/hooks/initiative.js`): with per-repo Jira config (`--repo-config-dir <dir>`, reading `<dir>/NAME/config.json` `jira` blocks: `repo`, `project`, `active`, `branches` as branch to initiative), a plan whose `initiative` is not the active one, not mapped to the repo's current branch, and without `initiativeConfirmed: true`, is not synced; the model is told to ask the human (suggested `init-<slug>` plus the existing ones), and `plan.approved` escalates instead. Projects with no config are unchecked. `plan.approved` later moves the tickets to `Ready`; if the plan still has no Jira keys it validates and syncs the plan itself (the shared step, so an unchanged plan is not re-synced and the AI review is not run), then moves the tickets, and escalates only when the plan is invalid (with the validation errors, no sync) or the sync fails (with the error); tasks for the human owner go to a waiting state instead (labelled `human`, or the BEP_CONFIG `humanLabel`).
 
 ## Reviewer
 
-`reviewer.js` spawns `claude -p` once per review: no tools, minimal context, JSON-schema output of `{pass, findings[]}` with severities `must-fix`, `should-fix`, `note`. It sets `BEP_REVIEWER=1` for the child. **It fails closed**: timeout, spawn failure, a non-zero exit, an error result or malformed output all return `{ok: false, reason}`, which handlers turn into a block, never a pass. Results are stored per plan or PR by content hash: an unchanged artefact after a pass skips the reviewer; after a fail it re-blocks with the stored findings.
+`reviewer.js` spawns `claude -p` once per review: no tools, minimal context (a PR review also gets the repo's name and visibility, `unknown` when `gh repo view` fails, read as public), JSON-schema output of `{pass, findings[]}`, each finding `{severity, item, itemId, message}` with severities `must-fix`, `should-fix`, `note`; `item` is a human label and `itemId` is the checklist item's number (integer) or null when it has none. It sets `BEP_REVIEWER=1` for the child. **It fails closed**: timeout, spawn failure, a non-zero exit, an error result or malformed output all return `{ok: false, reason}`, which handlers turn into a block, never a pass. Results are stored per plan or PR by content hash: an unchanged artefact after a pass skips the reviewer; after a fail it re-blocks with the stored findings.
+
+Blocking policy (`reviewWithConfirmation`, used by both plan and PR review): gate on the verdict and the must-fix checklist items only, never on finding counts or `item` text. A failure whose must-fix findings cover exactly one distinct `itemId` (a null `itemId` counts as its own item) is re-run once: it blocks only if the re-run also has a must-fix; a passing re-run allows with a note, and a re-run that errors keeps the original failure. Passes and failures on two or more items are not re-run. The event-log check carries `confirmation: {ran, verdict, firstRunItemIds, note}` when that path was taken.
+
+## Work scope
+
+`work.scoped` (raised by the AI-DLC adapter after an intent create or repo-set change) runs `core/hooks/work-scope.js`: submodule names come from `.gitmodules` at runtime, and a description naming one that is not among the intent's repos injects an advisory `additionalContext` to confirm the repo with the human. It never blocks. See `core/events.md`.
 
 ## Adapters
 
@@ -65,7 +91,7 @@ An adapter is an ES module exporting `mapEvents(hookType, payload, opts)` that r
 
 ## Log
 
-One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision`, `durationMs`, and optionally `tokens`, `costUsd`, `escalation`. Escalations are how every fail-open path and loop-guard give-up stay visible. A log write failure only warns. Hook state files (pending plans, review results, DoD cache) sit beside the log.
+One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision` (`allow`, `block` or `deferred`), `durationMs`, and optionally `contextChars` (characters of text the event injected as context; absent when none), `tokens`, `costUsd`, `escalation`. Escalations are how every fail-open path and loop-guard give-up stay visible. A log write failure only warns. Hook state files (pending plans, review results, DoD cache) sit beside the log. Read-modify-write updates of the shared `agents.json` and `session-files.json` take a short mkdir lock (`<file>.lock`, stale after 5 s, wait capped at 2 s) so parallel subagent hooks lose no update; if the lock cannot be taken the update proceeds unlocked with a stderr note.
 
 ## Operational notes
 

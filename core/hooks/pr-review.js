@@ -5,12 +5,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runChecks } from '../gates/index.js';
 import { renderContext, selectPieces } from '../loader/index.js';
-import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
+import { reviewWithConfirmation, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { defaultExec } from './core-adapter.js';
+import { logFindings, repoFromSlug, repoOf } from '../log.js';
 import { defaultGit, runDod } from './dod.js';
 import { DEFAULT_CHECK_TIMEOUT_MS, MIN_REVIEW_MS, remaining } from './limits.js';
 import { execWithRetry } from './retry.js';
+import { auditAdvisory } from './session-audit.js';
 
 // pr.changed: re-run the Definition-of-Done checks for the PR's files, run the pr.changed pieces
 // that carry a check, then have the reviewer read the PR diff against the code-review checklist
@@ -23,11 +25,15 @@ export const DEFAULT_PR_DIFF_LIMIT = 200_000;
 /** Identical consecutive blocks (same PR, same diff) after which the next one is allowed with an escalation. */
 const MAX_PR_BLOCKS = 3;
 const SEVERITIES = ['must-fix', 'should-fix', 'note'];
+/** The PR comment is posted once and not retried, so it gets more room than the 10 s read default. */
+const COMMENT_TIMEOUT_MS = 60_000;
+/** `gh repo view` is one small read; it is not retried (failure just means visibility unknown). */
+const REPO_TIMEOUT_MS = 10_000;
 
 /**
  * @typedef {import('./handlers.js').HandlerContext} HandlerContext
  * @typedef {import('./handlers.js').HandlerResult} HandlerResult
- * @typedef {{hash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], signature?: string, blocks?: number}} PrState
+ * @typedef {{hash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], signature?: string, blocks?: number, commentedChecks?: string}} PrState
  */
 
 /** @param {HandlerContext} ctx */
@@ -61,6 +67,25 @@ export function formatPrFindings(pr, findings, pass, note) {
   return lines.join('\n');
 }
 
+/**
+ * The PR repo's name and visibility from `gh repo view`. Fails open: any problem is `unknown`
+ * (which the reviewer treats as public). Single attempt, short timeout.
+ * @param {(args: string[], timeout?: number) => string} gh
+ * @param {{name?: string}} seen Receives the bare repo name.
+ * @returns {import('../reviewer.js').RepoInfo}
+ */
+function repoInfo(gh, seen) {
+  try {
+    const j = JSON.parse(gh(['repo', 'view', '--json', 'nameWithOwner,visibility'], REPO_TIMEOUT_MS));
+    if (typeof j?.nameWithOwner === 'string') seen.name = repoFromSlug(j.nameWithOwner) ?? seen.name;
+    const visibility = typeof j?.visibility === 'string' ? j.visibility.toUpperCase() : '';
+    if (!['PUBLIC', 'PRIVATE', 'INTERNAL'].includes(visibility)) return { name: typeof j?.nameWithOwner === 'string' ? j.nameWithOwner : 'unknown', visibility: 'unknown' };
+    return { name: typeof j.nameWithOwner === 'string' ? j.nameWithOwner : 'unknown', visibility: /** @type {'PUBLIC'|'PRIVATE'|'INTERNAL'} */ (visibility) };
+  } catch {
+    return { name: 'unknown', visibility: 'unknown' };
+  }
+}
+
 /** @param {unknown} err */
 const msg = (err) => (err instanceof Error ? err.message : String(err));
 
@@ -76,12 +101,27 @@ function skipped(label, why) {
 }
 
 /**
- * pr.changed handler. Fails open (allow plus escalation) on `gh`/git problems it cannot work
- * around, and fails closed (block) when the reviewer is unavailable.
+ * pr.changed handler: {@link reviewPr} plus the repo the PR belongs to (its `nameWithOwner` repo name from
+ * `gh`, else the real repo containing `repoDir`).
  * @param {HandlerContext} ctx
  * @returns {Promise<HandlerResult>}
  */
 export async function prChanged(ctx) {
+  /** @type {{name?: string}} */
+  const seen = {};
+  const result = await reviewPr(ctx, seen);
+  const name = seen.name ?? (typeof ctx.data.repoDir === 'string' ? repoOf(ctx.data.repoDir) : null);
+  return name ? { ...result, repos: [name] } : result;
+}
+
+/**
+ * Fails open (allow plus escalation) on `gh`/git problems it cannot work
+ * around, and fails closed (block) when the reviewer is unavailable.
+ * @param {HandlerContext} ctx
+ * @param {{name?: string}} seen Set to the PR's repo name once `gh` has reported it.
+ * @returns {Promise<HandlerResult>}
+ */
+async function reviewPr(ctx, seen) {
   const { repoDir, pr, url } = ctx.data;
   if (typeof ctx.data.unavailable === 'string') {
     return { decision: 'allow', ...skipped('pull request', `cannot look up the pull request: ${ctx.data.unavailable}`) };
@@ -90,7 +130,7 @@ export async function prChanged(ctx) {
     return { decision: 'allow', escalation: 'pr.changed needs data.repoDir and data.pr' };
   }
   const exec = ctx.exec ?? defaultExec;
-  const gh = (/** @type {string[]} */ args) => exec('gh', args, { cwd: repoDir });
+  const gh = (/** @type {string[]} */ args, /** @type {number} */ timeout = undefined) => exec('gh', args, timeout ? { cwd: repoDir, timeout } : { cwd: repoDir });
   // Reads retry transient network failures inside the hook deadline; the comment post is not retried (it could duplicate).
   const ghRead = (/** @type {string[]} */ args) => execWithRetry(exec, 'gh', args, repoDir, { deadline: ctx.deadline, sleep: ctx.sleep });
   const key = typeof url === 'string' && url ? url : `${repoDir}#${pr}`;
@@ -161,7 +201,15 @@ export async function prChanged(ctx) {
   checks.push(...(dod.checks ?? []));
   if (dod.escalation) escalations.push(dod.escalation);
   if (dod.systemMessage) messages.push(dod.systemMessage);
-  if (dod.decision === 'block') return finish({ decision: 'block', reason: `${label}: ${dod.reason}` });
+  // Failed deterministic checks no longer return early: the reviewer still runs and both land in one comment.
+  /** @type {string[]} */
+  const failedReasons = [];
+  /** @type {string[]} */
+  const failedIds = [];
+  if (dod.decision === 'block') {
+    failedReasons.push(`${label}: ${dod.reason}`);
+    failedIds.push('dod');
+  }
 
   // 2. pr.changed pieces: those with a check run now; the rest become checklist items.
   const pieces = selectPieces(ctx.getPieces(), { event: 'pr.changed', changedFiles: files });
@@ -177,16 +225,50 @@ export async function prChanged(ctx) {
         messages.push(why);
       }
       if (gate.decision === 'block') {
-        const failed = gate.results.filter((r) => r.exitCode !== 0).map((r) => r.pieceId).sort().join(',');
-        return block(`${label}: pull request checks failed:\n\n${gate.reason}\n\nFix these and push again.`, `checks:${failed}:${hash}`, prior);
+        failedReasons.push(`${label}: pull request checks failed:\n\n${gate.reason}\n\nFix these and push again.`);
+        failedIds.push(...gate.results.filter((r) => r.exitCode !== 0).map((r) => r.pieceId).sort());
       }
     } catch (err) {
       escalations.push(`${label} checks skipped: ${msg(err)}`);
     }
   }
 
-  // 3. The reviewer, on the diff.
+  // 3. The reviewer, on the diff, whether or not the checks above passed.
+  const checksReason = failedReasons.join('\n\n');
+  const checkSig = failedIds.join(',');
+  const checksFailed = failedReasons.length > 0;
+  /** Deterministic check results, then reviewer findings, as one comment. @param {string} reviewText */
+  const comment = (reviewText) => (checksFailed
+    ? `## Deterministic checks\n\n${checksReason}\n\n## Reviewer findings\n\n${reviewText}`
+    : reviewText);
+  /** Loop-guard signature: identical only when the diff and the failing checks are identical. @param {string} base */
+  const sig = (base) => (checksFailed ? `${base}:checks:${checkSig}` : base);
+  // The last session-start repo audit rides along as advisory text; it never changes the verdict.
+  let advisory = '';
+  try {
+    const top = resolve((ctx.git ?? defaultGit)(['rev-parse', '--show-toplevel'], repoDir).trim());
+    const text = auditAdvisory(ctx, top);
+    if (text) advisory = `\n\n${text}`;
+  } catch {
+    // No repo root, no advisory.
+  }
+  /** Post the one comment; a failure is an escalation, never a block. @param {string} text */
+  const post = (text) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-pr-'));
+    try {
+      const file = join(dir, 'comment.md');
+      writeFileSync(file, text + advisory + '\n');
+      gh(['pr', 'comment', String(pr), '--body-file', file], COMMENT_TIMEOUT_MS);
+      return true;
+    } catch (err) {
+      escalations.push(`could not post the ${label} review comment: ${msg(err)}`);
+      return false;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
   if (fullDiff === undefined) {
+    if (checksFailed) return block(checksReason, sig(`nodiff:${hash}`), prior);
     const skip = skipped(label, `cannot read the diff: ${diffError}`);
     escalations.push(skip.escalation);
     messages.push(skip.systemMessage);
@@ -197,15 +279,24 @@ export async function prChanged(ctx) {
   const diff = truncated ? fullDiff.slice(0, limit) : fullDiff;
   const note = truncated ? `Diff truncated: reviewed the first ${limit} of ${fullDiff.length} characters.` : undefined;
 
+  // A cached reviewer result is reused when only the check results change; a changed set of
+  // failing checks gets one fresh comment (the earlier comment shows the old check results).
+  const repost = (/** @type {string} */ text) => {
+    if (checksFailed && prior.commentedChecks !== checkSig && post(comment(text))) return { ...prior, commentedChecks: checkSig };
+    return prior;
+  };
   if (prior.hash === hash && prior.pass) {
     checks.push({ name: 'pr-review', skipped: 'unchanged since last passing review' });
-    return finish({ decision: 'allow' });
+    if (!checksFailed) return finish({ decision: 'allow' });
+    const text = formatPrFindings(pr, prior.findings ?? [], true, note);
+    return block(`${checksReason}\n\n${text}`, sig(hash), repost(text));
   }
   if (prior.hash === hash && prior.pass === false && Array.isArray(prior.findings)) {
     checks.push({ name: 'pr-review', ok: false, skipped: 'unchanged since last failing review' });
     const text = formatPrFindings(pr, prior.findings, false, note);
     const mustFix = prior.findings.filter((f) => f.severity === 'must-fix');
-    return block(`${label} review (unchanged since the last review) found must-fix problems:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix them and push again.\n\n${text}`, hash, prior);
+    const lead = checksFailed ? `${checksReason}\n\n` : '';
+    return block(`${lead}${label} review (unchanged since the last review) found must-fix problems:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix them and push again.\n\n${text}`, sig(hash), repost(text));
   }
 
   const left = remaining(ctx);
@@ -213,46 +304,48 @@ export async function prChanged(ctx) {
     const why = `${label} review deferred: the hook deadline was reached; push again to review it`;
     escalations.push(why);
     messages.push(why);
+    if (checksFailed) return block(checksReason, sig(`deferred:${hash}`), prior);
     return finish({ decision: 'allow' });
   }
 
   let checklist = readFileSync(CHECKLIST_FILE, 'utf8');
   const textual = pieces.filter((p) => !p.check && p.body);
   if (textual.length > 0) checklist += `\n\n# Additional checklist items\n\n${renderContext(textual)}`;
-  const reviewer = ctx.review ?? claudeReview;
-  const result = await reviewer(
-    { kind: 'pull-request', checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
-    { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000) },
+  const result = await reviewWithConfirmation(
+    { kind: 'pull-request', repo: repoInfo(gh, seen), checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
+    {
+      ...(ctx.review && { review: ctx.review }),
+      timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000),
+      // The confirmation run only happens when the hook deadline still has room for it.
+      rerunOpts: () => {
+        const more = remaining(ctx);
+        return more < MIN_REVIEW_MS ? null : { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, more - 5000) };
+      },
+    },
   );
   if (!result.ok) {
     checks.push({ name: 'pr-review', ok: false, error: result.reason });
-    return block(`reviewer unavailable: ${result.reason}\n\nPush again to retry the ${label} review.`, `unavailable:${hash}`, prior);
+    const lead = checksFailed ? `${checksReason}\n\n` : '';
+    return block(`${lead}reviewer unavailable: ${result.reason}\n\nPush again to retry the ${label} review.`, sig(`unavailable:${hash}`), prior);
   }
 
   const mustFix = result.findings.filter((f) => f.severity === 'must-fix');
   const pass = mustFix.length === 0;
-  checks.push({ name: 'pr-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length });
-  const text = formatPrFindings(pr, result.findings, pass, note);
+  checks.push({ name: 'pr-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length, mustFixFindings: logFindings(mustFix), ...(result.confirmation && { confirmation: result.confirmation }) });
+  const text = formatPrFindings(pr, result.findings, pass, [note, result.confirmation?.note].filter(Boolean).join('\n') || undefined);
   /** @type {{tokens?: number, costUsd?: number}} */
   const spend = {};
   if (result.tokens) spend.tokens = result.tokens;
   if (result.costUsd) spend.costUsd = result.costUsd;
 
-  // One comment per review run. A comment failure is an escalation, never a block.
-  const dir = mkdtempSync(join(tmpdir(), 'bep-pr-'));
-  try {
-    const file = join(dir, 'comment.md');
-    writeFileSync(file, text + '\n');
-    gh(['pr', 'comment', String(pr), '--body-file', file]);
-  } catch (err) {
-    escalations.push(`could not post the ${label} review comment: ${msg(err)}`);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // One comment per review run: check results first, then reviewer findings.
+  const posted = post(comment(text));
 
-  const next = { hash, pass, findings: result.findings };
-  if (!pass) {
-    return block(`${label} review found must-fix problems:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix them and push again.\n\n${text}`, hash, next, spend);
+  const next = { hash, pass, findings: result.findings, ...(checksFailed && posted && { commentedChecks: checkSig }) };
+  if (!pass || checksFailed) {
+    const lead = checksFailed ? `${checksReason}\n\n` : '';
+    const body = pass ? text : `${label} review found must-fix problems:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix them and push again.\n\n${text}`;
+    return block(`${lead}${body}`, sig(hash), next, spend);
   }
   reviews[key] = { ...next, signature: undefined, blocks: 0 };
   saveState(ctx, reviews);

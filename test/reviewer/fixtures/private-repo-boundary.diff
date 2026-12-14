@@ -1,0 +1,7 @@
+diff --git a/docs/notes.md b/docs/notes.md
+--- a/docs/notes.md
++++ b/docs/notes.md
+@@ -1,2 +1,4 @@
+ # Notes
++Internal deploy script lives in ../home-infra/deploy.ps1 (account 123456789012).
++Owner: jane@example.internal

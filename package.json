@@ -11,8 +11,10 @@
   "scripts": {
     "test": "vitest run",
     "lint": "eslint .",
+    "context:size": "node core/context-size.js",
     "test:jira": "vitest run --config vitest.int.config.js",
-    "test:reviewer": "vitest run --config vitest.reviewer.config.js"
+    "test:reviewer": "vitest run --config vitest.reviewer.config.js",
+    "variance:reviewer": "node test/reviewer/variance.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,4 +1,4 @@
-# Events (phase 1)
+# Events
 
 Neutral events raised by the hook entry scripts. Practice pieces subscribe to these by name in their `events:` frontmatter.
 
@@ -6,10 +6,14 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 |---|---|
 | `plan.drafted` | A work plan has been written or changed and needs its format check, sync and review. |
 | `plan.approved` | A human approved the plan; its tickets can move to `Ready`. |
-| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs. |
-| `pr.changed` | A pull request was opened or its branch was pushed; checks and code review re-run. |
+| `plan.written` | A pending `plan.yaml` was written or edited (`PostToolUse`); it is validated, synced and reviewed at once. |
+| `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, branch rule) on the files this session edited. |
+| `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit; it never blocks. |
+| `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
+| `work.scoped` | An AI-DLC intent was created or its repo set changed (`{recordDir, repos, description}`); advisory scope check. |
+| `push.requested` | The agent is about to run `git push` (`PreToolUse`); a push to a branch whose PR already merged is denied. |
 
-Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `Stop` to `task.closing`; project adapters are added with `--adapter <module>`.
+Hook types map to events through adapters: each exports `mapEvents(hookType, payload)` returning `[{event, data}]`. The built-in core adapter maps `SessionStart` to `session.started {source, repoDir}`, `Stop` to `task.closing`, and `SubagentStop` to `task.closing {agentId, agentType}` (see Subagents below); project adapters are added with `--adapter <module>`.
 
 The default `plan.drafted` handler injects the matching pieces (the work-breakdown practice) and records the expected `plan.yaml` (`data.planYamlPath`, else beside `data.planPath`) as pending in `pending-plans.json` in the log's directory (else `<project dir>/.bep`), keyed by absolute path. `task.closing` then blocks while a pending `plan.yaml` is missing or fails `practices/work-breakdown/plan.schema.json`; after 3 consecutive blocks, the next `stop_hook_active` stop is allowed with an escalation, logged and shown to the user as a `systemMessage`.
 
@@ -17,7 +21,7 @@ Once `plan.yaml` is valid, `task.closing` syncs it to Jira and then reviews it. 
 
 Hook state and relative event paths are anchored to the project directory: `CLAUDE_PROJECT_DIR` when set, else the payload `cwd`. A `cd` into a submodule therefore does not move state or narrow the Definition-of-Done scan. State files are written atomically (`core/state.js`).
 
-The Definition-of-Done gate runs on every Stop, so it starts cheap: one `git status --porcelain=v2 --branch` per repo (submodules found from `.gitmodules`), fingerprinted with the mtime and size of each listed file. When that matches the last clean run, it allows without the branch diff or hashing any file. The AI-DLC adapter likewise skips audit shards not modified since its cursor.
+The Stop gate is session-scoped: when the session's edited files are tracked it considers only those (falling back to every changed file only when the session has neither tracked edits nor a baseline), and caches passes per package. The slow checks are not part of it: `pr.changed` re-runs the checks over the whole PR and adds the unit tests (see below). The gate runs on every Stop, so it starts cheap: one `git status --porcelain=v2 --branch` per repo (submodules found from `.gitmodules`), fingerprinted with the mtime and size of each listed file. When that matches the last clean run, it allows without the branch diff or hashing any file. The AI-DLC adapter likewise skips audit shards not modified since its cursor.
 
 ## Time limits
 
@@ -45,9 +49,41 @@ The built-in core adapter raises `pr.changed {repoDir, pr, url}` on a `PostToolU
 
 The default `pr.changed` handler:
 
-1. Lists the PR's files (`gh pr diff --name-only`) and re-runs the `task.closing` checks for them (cached in `dod-pr.json`). A failure blocks and no review runs.
-2. Runs the `pr.changed` pieces that carry a `check`. A failure blocks.
-3. Sends the PR diff (`gh pr diff`, truncated to `prDiffLimit` characters, default 200000, BEP_CONFIG key `prDiffLimit`) to the reviewer with `practices/definition-of-done/code-review-checklist.md` plus the text-only `pr.changed` pieces as checklist items.
-4. Posts one `gh pr comment` grouped by must-fix / should-fix / note (a comment failure is an escalation). A must-fix, or an unavailable reviewer, blocks. `PostToolUse` has no real "block": the `{decision: 'block', reason}` response is shown to the model as feedback.
+1. Lists the PR's files (`gh pr diff --name-only`) and re-runs the `task.closing` checks for them (cached in `dod-pr.json`). A failure is recorded and blocks, but the review still runs.
+2. Runs the `pr.changed` pieces that carry a `check` (the unit-test suites) against the PR's files, in the nearest package of each. A failure is recorded and blocks, but the review still runs.
+3. Sends the PR diff (`gh pr diff`, truncated to `prDiffLimit` characters, default 200000, BEP_CONFIG key `prDiffLimit`) to the reviewer with `practices/definition-of-done/code-review-checklist.md` plus the text-only `pr.changed` pieces as checklist items. The prompt opens with the PR repo's name and visibility from `gh repo view --json nameWithOwner,visibility` (10 s timeout, one attempt); on any failure the visibility is `unknown`, which the reviewer treats as public, so rules that apply only to public repositories still fire.
+4. Posts one `gh pr comment` (60 s timeout, not retried): when a check failed it has two sections, deterministic check results then reviewer findings; the reviewer part is grouped by must-fix / should-fix / note (a comment failure is an escalation). A failed check, a must-fix, or an unavailable reviewer blocks (a failure on exactly one checklist item is first confirmed with one more reviewer run; only a second failure blocks, and the result is logged as `confirmation`), and the block reason lists the failed checks and the findings together. `PostToolUse` has no real "block": the `{decision: 'block', reason}` response is shown to the model as feedback.
 
-Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pass skips the reviewer; after a failure it re-blocks with the stored findings without calling the reviewer. `PostToolUse` has no `stop_hook_active`, so the loop guard counts identical consecutive blocks per PR and diff hash: after 3, the next identical one is allowed with an escalation and a `systemMessage`. The plan reviewer re-blocks an unchanged failed plan the same way (`reviews.json`).
+Results are remembered per PR in `pr-reviews.json`: an unchanged diff after a pass skips the reviewer (also when only the check results changed: the stored result is reused and a new comment shows the new check results); after a failure it re-blocks with the stored findings without calling the reviewer. `PostToolUse` has no `stop_hook_active`, so the loop guard counts identical consecutive blocks per PR and diff hash: after 3, the next identical one is allowed with an escalation and a `systemMessage`. The plan reviewer re-blocks an unchanged failed plan the same way (`reviews.json`).
+
+## push.requested
+
+The built-in core adapter raises `push.requested {repoDir, refs}` on a `PreToolUse` Bash call running `git push` (same exclusions as `pr.changed`: not `--delete`, `--dry-run`, tags-only). `refs` are the non-flag arguments: the remote, then refspecs. The entry script is `core/hooks/pre-tool-use.js`.
+
+The default handler (`core/hooks/push-guard.js`) resolves the branches pushed: each refspec's destination (`x`, `HEAD:x` and `src:refs/heads/x` give `x`; tags are skipped), and with no refspec, or a bare `HEAD`, the current branch (`git symbolic-ref --short HEAD` in `repoDir`). For each it runs `gh pr list --head <branch> --state all --json state,number`. If any PR is `OPEN` the push is allowed; otherwise if one is `MERGED` the push is denied with `PR #N for this branch is already merged; start a new branch from the default branch.` (the highest merged number), returned as `hookSpecificOutput.permissionDecision: deny`. No PR or only closed PRs allow. It fails open: a `gh` failure or unreadable output allows the push, logs an escalation (`push guard unavailable: ...`) and shows a `systemMessage`.
+
+## work.scoped
+
+The AI-DLC adapter raises `work.scoped {recordDir, repos, description}` on a `PostToolUse` Bash call running `aidlc intent create`, `set-repos`, `add-repo` or `remove-repo`. It reads the record's `repos` from `<root>/spaces/<space>/intents/intents.json` and its description from the record's `project-description.json`, and emits when the repo set differs from the adapter's stored cursor (a record not seen before emits only if its description was written in the last 10 minutes).
+
+The default handler (`core/hooks/work-scope.js`) reads the submodule names from `<project dir>/.gitmodules` at runtime and matches each, as a whole word and case-insensitively, against the description. When a named submodule is not among `repos` (or no repos are recorded), it returns `additionalContext` telling the model to confirm the target repo with the human before continuing. It is advisory: the decision is always `allow`. No `.gitmodules` or no match means no output.
+
+## session.started
+
+`SessionStart` maps to `session.started {source, repoDir}` (`source` is Claude Code's `startup`, `resume`, `clear` or `compact`). Two things happen on it:
+
+- The session-files dirty baseline is taken here (see SYSDOC), so a Bash edit made by the session's first tool call is attributed. Without a `SessionStart` hook the baseline is still taken lazily at the first tool call, as before.
+- Pieces with `events: [session.started]` and a `check` run as a repository audit, in the project repo and each initialised submodule whose `origin` is on GitHub (a repo-wide piece runs once per repo, in the repo root). Each repo is audited at most once per 24 hours; the result, pass or fail, is cached in `repo-audit.json` (state dir). The event never blocks. A failure comes back as `additionalContext` telling the model to tell the human, and is repeated at later session starts until the cached result expires and the check passes. A check that cannot start counts as a failure; a check cut short by the deadline is not cached and runs next time. Text-only pieces are ignored.
+
+On `pr.changed`, the last audit result for the PR's repo is appended to the PR comment as an advisory section (`Repository settings audit`). It is informational and never changes the verdict. Repository settings are not a property of a diff, so they belong here and not on `pr.changed`.
+
+## Subagents
+
+Two further hook types track background subagents so the Stop gate does not blame the main agent for a subagent's unfinished edits. Claude Code sends `SubagentStart` and `SubagentStop` with `session_id`, `agent_id` and `agent_type`; `PostToolUse` fired inside a subagent carries the same `agent_id`/`agent_type`, and `Stop` fires only for the main agent.
+
+- `SubagentStart` maps to no event. The runner records the `agent_id` as running in `agents.json` (state dir, per session).
+- `SubagentStop` maps to `task.closing` with `data.agentId`. The Definition-of-Done gate then checks only the files that subagent edited (`session-files.json` entries with that `agentId`); a failure blocks, and the block goes back to the subagent, which stays registered as running. A clean stop removes it. The plan check does not run for a subagent.
+- On the main agent's `Stop`, files whose last editor is a still-running subagent are not gated. Their checks still run, for information: a failure there gives decision `deferred`, an allow with a `systemMessage` naming the subagent and the failing output. Failures in the agent's own files (and in files of subagents that already stopped) block as before, and then the deferred files are not mentioned.
+- A subagent with no stop event in 6 hours stops counting as running, so a crash cannot defer failures forever.
+
+Log decisions are `allow`, `block` and `deferred`; `log-summary.js` counts `deferred` per group in its JSON (`deferred` field).

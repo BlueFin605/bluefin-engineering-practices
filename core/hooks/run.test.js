@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildResponse, mergeResults, runHook } from './run.js';
 
@@ -86,6 +86,55 @@ describe('runHook', () => {
     expect(out.output).toEqual({ systemMessage: 'stop and ask the human owner' });
   });
 
+  it('logs the repos a handler names instead of the cwd repo: one repo as repo, several as repos', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-repos-'));
+    try {
+      const log = join(dir, 'log.jsonl');
+      const result = (repos) => ({ 'task.closing': () => ({ decision: 'allow', repos }) });
+      await runHook('Stop', { cwd: dir }, { log, handlers: result(['widgets']) });
+      await runHook('Stop', { cwd: dir }, { log, handlers: result(['widgets', 'gadgets', 'widgets']) });
+      await runHook('Stop', { cwd: dir }, { log, handlers: result(undefined) });
+      const [one, two, none] = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(one.repo).toBe('widgets');
+      expect(one.repos).toBeUndefined();
+      expect(two).toMatchObject({ repo: 'widgets', repos: ['widgets', 'gadgets'] });
+      expect(none.repo).toBe(basename(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('logs a short reason on a block and on an escalation, cut to 300 characters', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-reason-'));
+    try {
+      const log = join(dir, 'log.jsonl');
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'block', reason: 'r'.repeat(1000) }) } });
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'allow', escalation: 'gave up' }) } });
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'allow' }) } });
+      const [blocked, escalated, plain] = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(blocked.reason).toHaveLength(300);
+      expect(blocked.reason.startsWith('rrr')).toBe(true);
+      expect(escalated.reason).toBe('gave up');
+      expect(plain.reason).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('logs contextChars for an event that injects context, and omits it otherwise', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-ctx-'));
+    try {
+      const log = join(dir, 'log.jsonl');
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'allow', additionalContext: 'x'.repeat(123) }) } });
+      await runHook('Stop', { cwd: dir }, { log, handlers: { 'task.closing': () => ({ decision: 'allow' }) } });
+      const [injected, none] = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(injected.contextChars).toBe(123);
+      expect(none.contextChars).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('blocks Stop when the handler blocks', async () => {
     const out = await runHook('Stop', { cwd: process.cwd() }, { handlers: { 'task.closing': () => ({ decision: 'block', reason: 'not done' }) } });
     expect(out.output).toEqual({ decision: 'block', reason: 'not done' });
@@ -130,5 +179,122 @@ describe('jira config problem', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('runHook session file tracking', () => {
+  it('records edits, snapshots at the first event and attributes Bash changes on Stop', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-sf-')).replace(/\\/g, '/');
+    try {
+      const status = (files) => `# branch.oid abc\0# branch.head feature/x\0${files.map((f) => `? ${f}\0`).join('')}`;
+      let dirty = ['pre.ts'];
+      const git = (args) => (args[0] === 'rev-parse' ? `${dir}/repo\n` : args[0] === 'status' ? status(dirty) : '');
+      const base = { session_id: 's1', cwd: `${dir}/repo` };
+      const config = { projectDir: `${dir}/repo`, log: `${dir}/state/log.jsonl`, git, handlers: { 'task.closing': () => ({ decision: 'allow' }) } };
+      await runHook('PostToolUse', { ...base, tool_name: 'Edit', tool_input: { file_path: `${dir}/repo/a.ts` }, agent_id: 'ag1' }, config);
+      dirty = ['pre.ts', 'a.ts', 'fmt.ts'];
+      await runHook('Stop', { ...base, stop_hook_active: false }, config);
+      const { sessionFileEntries } = await import('./session-files.js');
+      expect(sessionFileEntries({ cwd: `${dir}/repo`, stateDir: `${dir}/state` }, 's1')).toEqual([
+        { file: `${dir}/repo/a.ts`, source: 'edit', agentId: 'ag1' },
+        { file: `${dir}/repo/fmt.ts`, source: 'bash' },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('scans from the project root, not the payload cwd, after a cd into a nested repo', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-root-')).replace(/\\/g, '/');
+    try {
+      const roots = [];
+      const git = (args, cwd) => {
+        if (args[0] === 'rev-parse') {
+          roots.push(cwd);
+          return `${cwd}\n`;
+        }
+        return args[0] === 'status' ? '# branch.oid abc\0# branch.head feature/x\0' : '';
+      };
+      const config = { projectDir: `${dir}/repo`, log: `${dir}/state/log.jsonl`, git, handlers: { 'task.closing': () => ({ decision: 'allow' }) } };
+      await runHook('Stop', { session_id: 's1', cwd: `${dir}/repo/libs/sub` }, config);
+      expect(roots.length).toBeGreaterThan(0);
+      expect(roots.every((r) => r === `${dir}/repo`)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe('initiative on logged events', () => {
+    const repos = [{ repo: 'widgets', project: 'WID', active: 'init-active', branches: { 'feature/a': 'init-a' } }, { repo: 'gadgets', project: 'GAD', active: 'init-gad' }];
+    /** A project dir holding repo checkouts on the given branches. */
+    const project = (heads) => {
+      const dir = mkdtempSync(join(tmpdir(), 'bep-run-init-'));
+      for (const [name, branch] of Object.entries(heads)) {
+        mkdirSync(join(dir, name, '.git'), { recursive: true });
+        writeFileSync(join(dir, name, '.git', 'HEAD'), `ref: refs/heads/${branch}\n`);
+      }
+      return dir;
+    };
+    const lastLine = (log) => JSON.parse(readFileSync(log, 'utf8').trim().split('\n').pop());
+    const closing = (repoNames) => ({ 'task.closing': () => ({ decision: 'allow', repos: repoNames }) });
+
+    it('the branch mapping wins over the active initiative', async () => {
+      const dir = project({ widgets: 'feature/a' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, repos, handlers: closing(undefined) });
+        expect(lastLine(log).initiative).toBe('init-a');
+        expect(lastLine(log).initiatives).toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to the active initiative when the branch is unmapped', async () => {
+      const dir = project({ widgets: 'feature/other' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, repos, handlers: closing(undefined) });
+        expect(lastLine(log).initiative).toBe('init-active');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('omits the field without config, or for a repo the config does not list', async () => {
+      const dir = project({ widgets: 'feature/a', other: 'main' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, handlers: closing(undefined) });
+        expect('initiative' in lastLine(log)).toBe(false);
+        await runHook('Stop', { cwd: join(dir, 'other') }, { log, projectDir: dir, repos, handlers: closing(undefined) });
+        expect('initiative' in lastLine(log)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('an event naming several repos logs the first initiative plus an initiatives array', async () => {
+      const dir = project({ widgets: 'feature/a', gadgets: 'main' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, repos, handlers: closing(['widgets', 'gadgets']) });
+        expect(lastLine(log)).toMatchObject({ repo: 'widgets', repos: ['widgets', 'gadgets'], initiative: 'init-a', initiatives: ['init-a', 'init-gad'] });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("a handler's own initiatives (plan events) win over the repo lookup", async () => {
+      const dir = project({ widgets: 'feature/a' });
+      try {
+        const log = join(dir, 'log.jsonl');
+        const handlers = { 'task.closing': () => ({ decision: 'allow', repos: ['widgets'], initiatives: ['init-from-plan'] }) };
+        await runHook('Stop', { cwd: join(dir, 'widgets') }, { log, projectDir: dir, repos, handlers });
+        expect(lastLine(log).initiative).toBe('init-from-plan');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });

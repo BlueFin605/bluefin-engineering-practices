@@ -4,10 +4,10 @@ AI-focused engineering practices, plus the hooks and adapters that load and enfo
 
 ## What you get
 
-- **Definition-of-Done gate.** On `Stop`, changed files select the matching practices, their checks run, and the agent cannot end its turn while one fails. A branch rule blocks commits on `master`/`main` that are not on origin.
+- **Definition-of-Done gate.** On `Stop`, the files the session edited select the matching practices and their fast checks (lint) run; the agent cannot end its turn while one fails. Dirty files from other sessions or unrelated packages are ignored (a session with neither tracked edits nor a baseline, such as one started before the hook was installed, is gated on every changed file). A branch rule blocks commits on `master`/`main` that are not on origin. The slow checks (unit tests) run later, on the pull request.
 - **Work-breakdown practice.** The agent writes a machine-readable `plan.yaml` (epic, stories, tasks). The format is validated, synced to Jira, and reviewed by an LLM reviewer.
-- **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run and the diff is reviewed against a checklist; the verdict is posted as one PR comment.
-- **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report.
+- **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run (the lint checks again, plus the unit tests) and the diff is reviewed against a checklist; the reviewer is told the repository's visibility (public, private, or unknown, treated as public) so public-only rules apply correctly; the verdict is posted as one PR comment.
+- **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report. Each line also carries `contextChars` (characters of practice text the event injected) when it injected any. A block or escalation line also carries a short `reason` (first 300 characters), and a reviewer check lists up to 5 must-fix findings (`mustFixFindings`, messages cut to 200 characters, with the `itemId` when the reviewer gave one; a `confirmation` object appears when a single-item failure was re-run). Each line's `repo` is the repo the event was about (a worktree resolves to its main repo); an event that concerned several repos also carries a `repos` array and counts once in each under "By repo". Each line also carries the `initiative` the event belonged to (a plan event's own; otherwise the repo's branch-mapped or active initiative from `--repo-config-dir`), with an `initiatives` array when there is more than one; it is omitted when unknown.
 
 ## Requirements
 
@@ -39,6 +39,18 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/core/hooks/pre-tool-use.js\" --pack \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/practices\" --log \"$CLAUDE_PROJECT_DIR/.bep/events.jsonl\"",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Bash|Write|Edit|MultiEdit",
@@ -50,10 +62,45 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/core/hooks/session-start.js\" --pack \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/practices\" --log \"$CLAUDE_PROJECT_DIR/.bep/events.jsonl\"",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/core/hooks/subagent-start.js\" --pack \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/practices\" --log \"$CLAUDE_PROJECT_DIR/.bep/events.jsonl\"",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/core/hooks/subagent-stop.js\" --pack \"$CLAUDE_PROJECT_DIR/bluefin-engineering-practices/practices\" --log \"$CLAUDE_PROJECT_DIR/.bep/events.jsonl\"",
+            "timeout": 300
+          }
+        ]
+      }
     ]
   }
 }
 ```
+
+`SessionStart` is optional: with it, pieces on `session.started` run as a repository audit (at most once per repo per 24 hours, never blocking; a failure is reported to the model to pass on) and the session's dirty-file baseline is taken before the first tool call. `SubagentStart` and `SubagentStop` are optional: with them, a failing check in files a still-running background subagent is editing does not block the main agent's Stop (it is reported and logged as `deferred`), and the subagent is gated when it stops. Without them everything behaves as before.
 
 Keep the hook `timeout` (seconds) above `deadlineMs` (see Config), so the hook stops its own work before Claude Code would kill it.
 
@@ -120,8 +167,12 @@ A piece with no `check` is guidance only. For `pr.changed`, text-only pieces bec
 | `plan.approved` | A human approved the plan; its tickets move to `Ready`. |
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs. |
 | `pr.changed` | A pull request was opened or its branch was pushed; checks and review re-run. |
+| `plan.written` | A pending `plan.yaml` was written or edited; it is validated, synced and reviewed at once. |
+| `session.started` | A session started, resumed, cleared or compacted; pieces with a `check` run as a repository audit (at most once per repo per 24 hours, never blocking). |
+| `push.requested` | The agent is about to run `git push`; a push to a branch whose PR has already merged is denied. |
+| `work.scoped` | An AI-DLC intent was created or its repos changed; advisory check that its description does not name a repo outside its scope. |
 
-The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
+The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash call running `git push` becomes `push.requested`, which is denied when the branch's PR has already merged (`core/hooks/pre-tool-use.js`, registered under `PreToolUse` above). Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events and `work.scoped`: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
 
 ## Failure behavior
 
@@ -141,13 +192,15 @@ Plan task `owner` values are now `claude` | `human`. A `plan.yaml` using any oth
 |---|---|
 | `npm test` | Unit tests (vitest). |
 | `npm run lint` | ESLint. |
+| `npm run context:size -- [--group <label>] <file or glob>...` | Counts the tokens a set of files loads into context (`--follow-imports` follows `@path` lines, `--import-root <dir>` resolves misses against a project root, `--description-only` counts skill frontmatter, `--json`). Uses the Anthropic token counting API when `ANTHROPIC_API_KEY` is set, else characters / 4; it prints which. |
 | `npm run test:jira` | Integration tests against a live Jira site. Needs credentials. |
 | `npm run test:reviewer` | Reviewer tests that call a real `claude -p`. Uses tokens. |
-| `node core/log-summary.js --log <file> [--since <ISO date>]` | Markdown report over the event log: events, blocks, escalations, durations, tokens and cost. |
+| `node core/log-summary.js --log <file> [--since <ISO date>] [--initiative <label>] [--repo <name>] [--json]` | Markdown report (or the summary as JSON with `--json`; `--initiative` and `--repo` keep only events concerning that initiative or repo) over the event log: events, blocks, escalations, durations (mean, median, nearest-rank p90, max, count over 30 s), tokens and cost. Tag lines are not events: the report adds "False positives" and "Untagged blocks" columns (tags join to blocks by `ts`, regardless of `--since`, `--initiative` and `--repo`) and an "Untagged blocks" list with each block's `ts` and logged `reason`, so the retro knows what to classify. |
+| `node core/log-tag.js --log <file> --ts <ISO ts> --verdict fp\|tp [--note "<why>"]` | Classify a logged block as a false positive (`fp`) or a true positive (`tp`) by appending a `{type:'tag', ts, verdict, note}` line; earlier lines are never rewritten. `--ts` is the block's own `ts`, as listed under "Untagged blocks" in the summary. A tag applies to every block with that exact `ts`; tagging it again appends a newer tag, which wins. Exits 2 on bad arguments, 1 when the log file does not exist. |
 
 ## Practices included
 
-`practices/definition-of-done` (branch rule, protected default branch, lint, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
+`practices/definition-of-done` (branch rule, protected default branch, lint, unit tests on the PR, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
 
 ## License
 

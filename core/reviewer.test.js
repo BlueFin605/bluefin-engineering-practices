@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import { buildPrompt, review } from './reviewer.js';
+import { buildPrompt, review, reviewWithConfirmation } from './reviewer.js';
 
 const input = { checklist: 'C1 stories testable', artifacts: [{ name: 'plan.yaml', text: 'project: X' }], spec: 'the spec' };
 const GOOD = { pass: false, findings: [{ severity: 'must-fix', item: 'acceptance', message: 'vague' }] };
@@ -32,6 +32,23 @@ function stubSpawn({ stdout = '', stderr = '', code = 0, hang = false, error } =
 
 const out = (over = {}) => JSON.stringify({ type: 'result', is_error: false, structured_output: GOOD, usage: { input_tokens: 2, cache_creation_input_tokens: 1507, cache_read_input_tokens: 0, output_tokens: 326 }, total_cost_usd: 0.0093, duration_ms: 4100, ...over });
 const run = (stub, opts = {}) => review(input, { spawn: stub.spawn, bin: 'claude', ...opts });
+
+describe('buildPrompt repo visibility', () => {
+  const base = { checklist: 'C', artifacts: [{ name: 'a', text: 'x' }], kind: 'pull-request' };
+  it('renders the repo and visibility before the checklist', () => {
+    const p = buildPrompt({ ...base, repo: { name: 'acme/widgets', visibility: 'PRIVATE' } });
+    expect(p).toContain('acme/widgets');
+    expect(p).toContain('PRIVATE');
+    expect(p.indexOf('PRIVATE')).toBeLessThan(p.indexOf('# Review checklist'));
+  });
+  it('says unknown visibility must be treated as public', () => {
+    const p = buildPrompt({ ...base, repo: { name: 'unknown', visibility: 'unknown' } });
+    expect(p).toMatch(/unknown[\s\S]*public/i);
+  });
+  it('adds nothing when no repo is given', () => {
+    expect(buildPrompt(base)).not.toContain('# Repository');
+  });
+});
 
 describe('review', () => {
   it('parses structured output', async () => {
@@ -132,5 +149,110 @@ describe('review', () => {
     expect(stub.calls.stdin).toContain('C1 stories testable');
     expect(stub.calls.stdin).toContain('project: X');
     expect(stub.calls.stdin).toContain('the spec');
+  });
+});
+
+describe('reviewWithConfirmation policy', () => {
+  const must = (itemId, item = `item ${itemId}`) => ({ severity: 'must-fix', item, itemId, message: 'm' });
+  const pass = { ok: true, pass: true, findings: [{ severity: 'note', item: 'n', itemId: 1, message: 'm' }], tokens: 100, costUsd: 0.01 };
+  const fail = (...fs) => ({ ok: true, pass: false, findings: fs, tokens: 100, costUsd: 0.01 });
+  /** @param {any[]} results */
+  const seq = (...results) => {
+    const calls = [];
+    const fn = async (_input, opts) => { calls.push(opts); return results[Math.min(calls.length - 1, results.length - 1)]; };
+    return { fn, calls };
+  };
+  const run = (s, extra = {}) => reviewWithConfirmation(input, { review: s.fn, timeoutMs: 5, ...extra });
+
+  it('does not re-run a pass', async () => {
+    const s = seq(pass);
+    const r = await run(s);
+    expect(s.calls).toHaveLength(1);
+    expect(r.confirmation).toBeUndefined();
+  });
+
+  it('does not re-run a failure on two distinct items, even with several findings on one of them', async () => {
+    const s = seq(fail(must(2), must(2), must(3)));
+    const r = await run(s);
+    expect(s.calls).toHaveLength(1);
+    expect(r.pass).toBe(false);
+  });
+
+  it('re-runs a failure on one item (several findings, one itemId); a failing re-run blocks and sums spend', async () => {
+    const s = seq(fail(must(7), must(7)), fail(must(7)));
+    const r = await run(s);
+    expect(s.calls).toHaveLength(2);
+    expect(r.ok && r.findings).toHaveLength(1);
+    expect(r.confirmation).toEqual({ ran: true, verdict: 'fail', firstRunItemIds: [7] });
+    expect(r.ok && r.costUsd).toBeCloseTo(0.02);
+    expect(r.ok && r.tokens).toBe(200);
+  });
+
+  it('turns a failure into a non-blocking pass with a note when the re-run passes', async () => {
+    const s = seq(fail(must(7)), pass);
+    const r = await run(s);
+    expect(r.ok && r.findings.some((f) => f.severity === 'must-fix')).toBe(false);
+    expect(r.confirmation).toMatchObject({ ran: true, verdict: 'pass', firstRunItemIds: [7] });
+    expect(r.confirmation?.note).toContain('item 7');
+    expect(r.confirmation?.note).toContain('confirmation run did not');
+  });
+
+  it('keeps the original failure when the re-run errors (fail closed)', async () => {
+    const first = fail(must(7));
+    const r = await run(seq(first, { ok: false, reason: 'timed out' }));
+    expect(r.ok && r.pass).toBe(false);
+    expect(r.ok && r.findings).toEqual(first.findings);
+    expect(r.confirmation).toEqual({ ran: true, verdict: 'error', firstRunItemIds: [7] });
+  });
+
+  it('counts one null-itemId finding as one item (re-runs) and two as two (does not)', async () => {
+    const one = seq(fail(must(null, 'boundary')), pass);
+    const r = await run(one);
+    expect(one.calls).toHaveLength(2);
+    expect(r.confirmation?.note).toContain('"boundary"');
+    const two = seq(fail(must(null, 'a'), must(null, 'b')));
+    await run(two);
+    expect(two.calls).toHaveLength(1);
+    const mixed = seq(fail(must(null, 'a'), must(4)));
+    await run(mixed);
+    expect(mixed.calls).toHaveLength(1);
+  });
+
+  it('ignores should-fix findings when counting items and returns the first result when the first run errors', async () => {
+    const s = seq(fail(must(2), { severity: 'should-fix', item: 'x', itemId: 3, message: 'm' }), pass);
+    await run(s);
+    expect(s.calls).toHaveLength(2);
+    const down = seq({ ok: false, reason: 'boom' });
+    expect(await run(down)).toEqual({ ok: false, reason: 'boom' });
+    expect(down.calls).toHaveLength(1);
+  });
+
+  it('skips the re-run when rerunOpts returns null, and passes its options to the second run', async () => {
+    const s = seq(fail(must(7)));
+    const r = await run(s, { rerunOpts: () => null });
+    expect(s.calls).toHaveLength(1);
+    expect(r.confirmation).toEqual({ ran: false });
+    const t = seq(fail(must(7)), pass);
+    await run(t, { rerunOpts: () => ({ timeoutMs: 99 }) });
+    expect(t.calls[1]).toEqual({ timeoutMs: 99 });
+  });
+});
+
+describe('reviewer schema and prompt carry itemId', () => {
+  it('asks for itemId in the schema and the prompt, and accepts integer or null', async () => {
+    const out = { structured_output: { pass: true, findings: [{ severity: 'note', item: 'a', itemId: null, message: 'm' }, { severity: 'note', item: 'b', itemId: 3, message: 'm' }] } };
+    const { spawn, calls } = stubSpawn({ stdout: JSON.stringify(out) });
+    const r = await review(input, { spawn, bin: 'claude' });
+    expect(r.ok).toBe(true);
+    const schema = JSON.parse(calls.args[calls.args.indexOf('--json-schema') + 1]);
+    expect(schema.properties.findings.items.required).toContain('itemId');
+    expect(schema.properties.findings.items.properties.itemId.type).toEqual(['integer', 'null']);
+    expect(buildPrompt(input)).toContain('itemId');
+  });
+
+  it('rejects a non-integer itemId as unparseable output', async () => {
+    const out = { structured_output: { pass: true, findings: [{ severity: 'note', item: 'a', itemId: 'three', message: 'm' }] } };
+    const r = await review(input, { spawn: stubSpawn({ stdout: JSON.stringify(out) }).spawn, bin: 'claude' });
+    expect(r).toEqual({ ok: false, reason: 'unparseable reviewer output' });
   });
 });

@@ -14,6 +14,10 @@ const FAIL = { ok: true, pass: false, findings: [
   { severity: 'must-fix', item: 'secrets', message: 'key in a.js' },
   { severity: 'should-fix', item: 'naming', message: 'rename x' },
 ] };
+const FAIL_TWO = { ok: true, pass: false, findings: [
+  { severity: 'must-fix', item: 'secrets', itemId: 2, message: 'key in a.js' },
+  { severity: 'must-fix', item: 'tests', itemId: 1, message: 'no test' },
+] };
 const FAILING_CHECK = `node -e "process.exit(1)"`;
 
 let root;
@@ -28,11 +32,15 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 /** gh mock. Records calls and the comment bodies; options make parts fail. */
-function mockGh({ files = FILES, diff = DIFF, failComment = false, failDiff = false } = {}) {
+function mockGh({ files = FILES, diff = DIFF, failComment = false, failDiff = false, repoView = undefined } = {}) {
   const calls = [];
   const comments = [];
   const exec = (file, args, opts) => {
-    calls.push({ file, args, cwd: opts.cwd });
+    calls.push({ file, args, cwd: opts.cwd, timeout: opts.timeout });
+    if (args[0] === 'repo' && args[1] === 'view') {
+      if (repoView === undefined) throw new Error('gh repo view unavailable');
+      return typeof repoView === 'string' ? repoView : JSON.stringify(repoView);
+    }
     if (args[1] === 'diff' && args.includes('--name-only')) return files.join('\n') + '\n';
     if (args[1] === 'diff') {
       if (failDiff) throw new Error('diff failed');
@@ -69,25 +77,75 @@ const prChanged = (gh, rv, { pieces = [], data = {}, ...extra } = {}) =>
   });
 
 describe('pr.changed handler', () => {
-  it('blocks on failing task.closing checks and does not review', async () => {
+  it('failing task.closing checks and a passing reviewer: one comment with both sections, block', async () => {
     const gh = mockGh();
     const rv = reviewer(PASS);
     const dodPiece = piece('unit-tests', { events: ['task.closing'], paths: ['**/*.js'], check: FAILING_CHECK });
     const r = await prChanged(gh, rv, { pieces: [dodPiece] });
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('Check failed (unit-tests)');
-    expect(rv.seen.calls).toBe(0);
-    expect(gh.comments).toHaveLength(0);
+    expect(rv.seen.calls).toBe(1);
+    expect(gh.comments).toHaveLength(1);
+    const body = gh.comments[0].body;
+    expect(body).toContain('Check failed (unit-tests)');
+    expect(body).toContain('Code review of PR #42: PASS');
+    expect(body.indexOf('Check failed')).toBeLessThan(body.indexOf('Code review of PR'));
   });
 
-  it('blocks on a failing pr.changed piece check and does not review', async () => {
+  it('failing pr.changed piece check and a passing reviewer: both in comment and block reason', async () => {
     const gh = mockGh();
     const rv = reviewer(PASS);
     const r = await prChanged(gh, rv, { pieces: [piece('repo-protection', { check: FAILING_CHECK })] });
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('Check failed (repo-protection)');
-    expect(rv.seen.calls).toBe(0);
-    expect(gh.comments).toHaveLength(0);
+    expect(r.reason).toContain('Code review of PR #42: PASS');
+    expect(rv.seen.calls).toBe(1);
+    expect(gh.comments).toHaveLength(1);
+    expect(gh.comments[0].body).toContain('Check failed (repo-protection)');
+    expect(gh.comments[0].body).toContain('Code review of PR #42: PASS');
+  });
+
+  it('failing check and reviewer must-fix: block reason lists both', async () => {
+    const gh = mockGh();
+    const r = await prChanged(gh, reviewer(FAIL), { pieces: [piece('repo-protection', { check: FAILING_CHECK })] });
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('Check failed (repo-protection)');
+    expect(r.reason).toContain('key in a.js');
+    expect(gh.comments).toHaveLength(1);
+  });
+
+  it('passing checks and reviewer must-fix: block', async () => {
+    const r = await prChanged(mockGh(), reviewer(FAIL), { pieces: [piece('repo-protection', { check: `node -e "process.exit(0)"` })] });
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('key in a.js');
+    expect(r.checks).toContainEqual(expect.objectContaining({ name: 'pr-review', mustFixFindings: [{ item: 'secrets', message: 'key in a.js' }] }));
+    expect(r.reason).not.toContain('Check failed');
+  });
+
+  it('a cached passing review is reused when only the check results change', async () => {
+    const rv = reviewer(PASS);
+    const gh = mockGh();
+    expect((await prChanged(gh, rv)).decision).toBe('allow');
+    const r = await prChanged(gh, rv, { pieces: [piece('repo-protection', { check: FAILING_CHECK })] });
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('Check failed (repo-protection)');
+    expect(rv.seen.calls).toBe(1);
+    expect(gh.comments).toHaveLength(2);
+    expect(gh.comments[1].body).toContain('Check failed (repo-protection)');
+  });
+
+  it('still blocks on a failing check when the reviewer is unavailable', async () => {
+    const r = await prChanged(mockGh(), reviewer({ ok: false, reason: 'down' }), { pieces: [piece('repo-protection', { check: FAILING_CHECK })] });
+    expect(r.decision).toBe('block');
+    expect(r.reason).toContain('Check failed (repo-protection)');
+    expect(r.reason).toContain('reviewer unavailable: down');
+  });
+
+  it('posts the comment with a timeout longer than the 10 s default', async () => {
+    const gh = mockGh();
+    await prChanged(gh, reviewer(PASS));
+    const post = gh.calls.find((c) => c.args[1] === 'comment');
+    expect(post.timeout).toBeGreaterThan(10_000);
   });
 
   it('reviews the diff with the checklist and text-only pieces, posts one comment and allows on pass', async () => {
@@ -105,6 +163,27 @@ describe('pr.changed handler', () => {
     expect(gh.comments[0].pr).toBe('42');
     expect(gh.comments[0].body).toContain('Code review of PR #42: PASS');
     expect(r.tokens).toBe(900);
+  });
+
+  it('passes the repo name and visibility from gh repo view to the reviewer', async () => {
+    const gh = mockGh({ repoView: { nameWithOwner: 'acme/widgets', visibility: 'PRIVATE' } });
+    const rv = reviewer(PASS);
+    await prChanged(gh, rv);
+    expect(rv.seen.input.repo).toEqual({ name: 'acme/widgets', visibility: 'PRIVATE' });
+    const call = gh.calls.find((c) => c.args[0] === 'repo');
+    expect(call.args).toEqual(['repo', 'view', '--json', 'nameWithOwner,visibility']);
+    expect(call.timeout).toBeGreaterThan(0);
+  });
+
+  it('uses visibility unknown when gh repo view fails or returns junk, and still reviews', async () => {
+    let n = 0;
+    for (const repoView of [undefined, 'not json', { nameWithOwner: 'acme/widgets' }, { nameWithOwner: 'a/b', visibility: 'weird' }]) {
+      const rv = reviewer(PASS);
+      n += 1;
+      const r = await prChanged(mockGh({ repoView, diff: `${DIFF}+// ${n}\n` }), rv); // a new diff each time defeats the review cache
+      expect(r.decision).toBe('allow');
+      expect(rv.seen.input.repo.visibility).toBe('unknown');
+    }
   });
 
   it('blocks on must-fix, posts one comment grouped by severity', async () => {
@@ -131,7 +210,7 @@ describe('pr.changed handler', () => {
 
   it('re-blocks with the stored findings, no reviewer call and no new comment, when unchanged since a failing review', async () => {
     const gh = mockGh();
-    const rv = reviewer(FAIL);
+    const rv = reviewer(FAIL_TWO);
     await prChanged(gh, rv);
     const again = await prChanged(gh, rv);
     expect(again.decision).toBe('block');
@@ -139,6 +218,28 @@ describe('pr.changed handler', () => {
     expect(again.reason).toContain('unchanged since the last review');
     expect(rv.seen.calls).toBe(1);
     expect(gh.comments).toHaveLength(1);
+  });
+
+  it('confirms a single-item failure with one more run: a passing re-run allows and says so in the comment', async () => {
+    const gh = mockGh();
+    const rv = reviewer(() => (rv.seen.calls === 1 ? FAIL : PASS));
+    const r = await prChanged(gh, rv);
+    expect(r.decision).toBe('allow');
+    expect(rv.seen.calls).toBe(2);
+    expect(r.checks).toContainEqual(expect.objectContaining({ name: 'pr-review', ok: true, confirmation: expect.objectContaining({ ran: true, verdict: 'pass' }) }));
+    expect(gh.comments[0].body).toContain('confirmation run did not');
+  });
+
+  it('blocks when the confirmation run also fails', async () => {
+    const rv = reviewer(FAIL);
+    expect((await prChanged(mockGh(), rv)).decision).toBe('block');
+    expect(rv.seen.calls).toBe(2);
+  });
+
+  it('does not re-run a failure on two distinct items', async () => {
+    const two = reviewer(FAIL_TWO);
+    expect((await prChanged(mockGh(), two)).decision).toBe('block');
+    expect(two.seen.calls).toBe(1);
   });
 
   it('reviews again when the diff changes', async () => {
@@ -307,5 +408,39 @@ describe('pr.changed through runHook', () => {
   it('returns no output for an ordinary Bash command', async () => {
     const out = await runHook('PostToolUse', { cwd: root, tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: { stdout: '' } }, { exec: () => { throw new Error('no'); } });
     expect(out.output).toBeNull();
+  });
+});
+
+describe('pr.changed repo', () => {
+  it('reports the origin repo name from gh, not the folder the PR was checked out in', async () => {
+    const gh = mockGh({ repoView: { nameWithOwner: 'acme/widgets', visibility: 'PRIVATE' } });
+    const r = await prChanged(gh, reviewer(PASS));
+    expect(r.repos).toEqual(['widgets']);
+  });
+
+  it('falls back to the repo containing repoDir when gh cannot say', async () => {
+    mkdirSync(join(root, '.git'));
+    const gh = mockGh();
+    const r = await prChanged(gh, reviewer(PASS));
+    expect(r.repos).toEqual([root.split('/').pop()]);
+  });
+});
+
+describe('pr.changed repo audit advisory', () => {
+  it('adds the last session audit result to the PR comment without blocking', async () => {
+    const { writeFileSync: wf, mkdirSync: mk } = await import('node:fs');
+    mk(state, { recursive: true });
+    wf(join(state, 'repo-audit.json'), JSON.stringify({ repos: { [root]: { at: Date.now(), ok: false, failures: [{ pieceId: 'repo-protection', output: 'no CODEOWNERS' }] } } }));
+    const gh = mockGh();
+    const r = await prChanged(gh, reviewer(PASS));
+    expect(r.decision).toBe('allow');
+    expect(gh.comments[0].body).toContain('Repository settings audit');
+    expect(gh.comments[0].body).toContain('no CODEOWNERS');
+  });
+
+  it('leaves the comment alone when there is no audit record', async () => {
+    const gh = mockGh();
+    await prChanged(gh, reviewer(PASS));
+    expect(gh.comments[0].body).not.toContain('Repository settings audit');
   });
 });

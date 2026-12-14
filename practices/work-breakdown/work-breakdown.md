@@ -4,6 +4,8 @@ events: [plan.drafted]
 ---
 After writing the plan, write `plan.yaml` in the same directory as the plan file you just wrote. It is the machine-readable work breakdown that gets synced to the board. The format is checked when you stop, and stopping is blocked with exact errors until it passes.
 
+Ask the human which initiative the work belongs to before you write `plan.yaml`: a new one (suggest `init-<slug>` from the epic title) or an existing one. Never reuse the nearest label yourself. Put their answer in `initiative` and add `initiativeConfirmed: true`. When the repo has Jira initiative config, a plan whose initiative is neither the repo's active initiative nor mapped to the current branch is not synced until you have asked and set `initiativeConfirmed: true`.
+
 Structure: Epic, then Story, then Task.
 
 - One epic for the whole piece of work.
@@ -15,7 +17,7 @@ Structure: Epic, then Story, then Task.
 - A change to docs (README, SYSDOC) or to an HTTP API gets its own task.
 - Leave every `key` field alone; sync fills them.
 
-Rules checked on stop: `project` is the tracker key (capitals), `initiative` is `init-` plus lowercase words, `owner` is `claude` or `human`, `after` names another task title in this plan or an existing issue key, at least one story, every story has a task, every task has an acceptance item, and no unknown fields.
+Rules checked on stop: `project` is the tracker key (capitals), `initiative` is `init-` plus lowercase words, `initiativeConfirmed` (optional) is `true` once the human chose it, `owner` is `claude` or `human`, `after` names another task title in this plan or an existing issue key, at least one story, every story has a task, every task has an acceptance item, and no unknown fields.
 
 Example:
 

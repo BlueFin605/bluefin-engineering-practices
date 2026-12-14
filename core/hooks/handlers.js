@@ -1,18 +1,22 @@
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { createJiraClient } from '../jira/client.js';
 import { getAuthHeader } from '../jira/credential.js';
-import { review as claudeReview, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
+import { reviewWithConfirmation, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { renderContext, selectPieces } from '../loader/index.js';
+import { logFindings } from '../log.js';
 import { MIN_REVIEW_MS, remaining } from './limits.js';
 import { projectRoot, readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { runDod } from './dod.js';
 import { planApproved } from './plan-approved.js';
+import { loadReviews, planInitiatives, planRepos, saveReviews, sha256, syncPlanFile } from './plan-sync.js';
 import { prChanged } from './pr-review.js';
-import { syncPlan, toAdf } from '../../practices/work-breakdown/jira-sync.js';
+import { sessionStarted } from './session-audit.js';
+import { toAdf } from '../../practices/work-breakdown/jira-sync.js';
+import { pushRequested } from './push-guard.js';
+import { workScoped } from './work-scope.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
 // practice-supplied check once more than one practice needs a Stop-time format check.
 import { validatePlanFile } from '../../practices/work-breakdown/validate.js';
@@ -23,13 +27,15 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * Result of handling one event.
  *
  * @typedef {object} HandlerResult
- * @property {'allow'|'block'} decision
+ * @property {'allow'|'block'|'deferred'} decision
  * @property {string} [reason] Shown to the agent when blocking.
  * @property {string} [additionalContext] Guidance injected into the agent's context.
  * @property {unknown[]} [checks] Check results, logged.
  * @property {number} [tokens]
  * @property {number} [costUsd]
  * @property {string} [escalation]
+ * @property {string[]} [repos] Repos the work concerned, when that differs from the repo the hook ran in (logged per event).
+ * @property {string[]} [initiatives] Initiatives the work concerned when the handler knows them (plan events: each plan's own `initiative`); otherwise run.js resolves one per repo from the repo config.
  * @property {string} [systemMessage] Shown to the user even when the event is allowed (loop-guard give-ups,
  *   work skipped at the deadline), so an escalation is never silent.
  */
@@ -47,8 +53,10 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {number} [reviewTimeoutMs] Reviewer timeout, default 100s; always cut to the time left before `deadline`.
  * @property {number} [deadline] Absolute `Date.now()` time by which this hook run must finish its work (see limits.js).
  * @property {string} [jiraProblem] Why `jira` is unset although a Jira config was named.
+ * @property {import('./initiative.js').RepoInitiatives[]} [repos] Per-repo Jira initiative config (active, branches); a plan for a project not listed is not checked.
  * @property {string} [escalateTo] Who a Definition-of-Done escalation tells the agent to ask (default "ask the human owner").
  * @property {import('./dod.js').GitRunner} [git] Git runner override (tests).
+ * @property {import('./dod.js').RepoScan[]} [scans] Repo scan already made this run (Stop, for session attribution); the DoD gate reuses it when it covers the same root.
  * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed (tests inject it; defaults to execFileSync).
  * @property {(ms: number) => void} [sleep] Blocking pause between `gh` retries (tests inject a no-op).
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer (default 200000).
@@ -103,6 +111,11 @@ function planDrafted(ctx) {
   const { planYamlPath, planPath } = ctx.data;
   const target = planYamlPath ?? (typeof planPath === 'string' ? join(dirname(planPath), 'plan.yaml') : undefined);
   if (typeof target === 'string' && target) {
+    const abs = resolve(projectRoot(ctx), target);
+    const repos = planRepos(ctx, abs);
+    if (repos.length > 0) result.repos = repos;
+    const initiatives = planInitiatives([abs]);
+    if (initiatives.length > 0) result.initiatives = initiatives;
     const pending = loadPending(ctx);
     pending[planKey(ctx, target)] = 0;
     savePending(ctx, pending);
@@ -110,31 +123,8 @@ function planDrafted(ctx) {
   return result;
 }
 
-/** @param {HandlerContext} ctx */
-const reviewsFile = (ctx) => join(stateDirOf(ctx), 'reviews.json');
-
-/**
- * @typedef {{hash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], syncedHash?: string}} PlanReviewState
- *   `syncedHash` is the plan.yaml hash after its last complete Jira sync.
- */
-
-/**
- * Last reviewed and synced state per plan, by absolute path. A missing or corrupt file counts as empty.
- * @param {HandlerContext} ctx
- * @returns {Record<string, PlanReviewState>}
- */
-function loadReviews(ctx) {
-  const raw = readJson(reviewsFile(ctx), {});
-  return raw?.reviews && typeof raw.reviews === 'object' && !Array.isArray(raw.reviews) ? raw.reviews : {};
-}
-
-/** @param {HandlerContext} ctx @param {Record<string, PlanReviewState>} reviews */
-function saveReviews(ctx, reviews) {
-  writeJsonAtomic(reviewsFile(ctx), { reviews });
-}
-
-/** @param {import('../reviewer.js').Finding[]} findings @param {boolean} pass @returns {string} */
-function formatFindings(findings, pass) {
+/** @param {import("../reviewer.js").Finding[]} findings @param {boolean} pass @param {string} [note] @returns {string} */
+function formatFindings(findings, pass, note) {
   const lines = [`Plan review: ${pass ? 'PASS' : 'FAIL'}`];
   for (const severity of ['must-fix', 'should-fix', 'note']) {
     const group = findings.filter((f) => f.severity === severity);
@@ -142,17 +132,16 @@ function formatFindings(findings, pass) {
     lines.push('', `${severity}:`, ...group.map((f) => `- [${f.item}] ${f.message}`));
   }
   if (findings.length === 0) lines.push('', 'No findings.');
+  if (note) lines.push('', note);
   return lines.join('\n');
 }
-
-const sha256 = (/** @type {string|Buffer} */ x) => createHash('sha256').update(x).digest('hex');
 
 /**
  * Sync (only when plan.yaml changed since its last sync), then review one structurally valid
  * plan.yaml and post the verdict on its Epic.
  * @param {HandlerContext} ctx
  * @param {string} file Absolute plan.yaml path.
- * @returns {Promise<{block?: string, escalations: string[], tokens: number, costUsd: number, checks: unknown[]}>}
+ * @returns {Promise<{block?: string, escalations: string[], tokens: number, costUsd: number, checks: unknown[], messages: string[]}>}
  */
 async function reviewPlanFile(ctx, file) {
   const path = display(ctx, file);
@@ -160,8 +149,8 @@ async function reviewPlanFile(ctx, file) {
   const escalations = [];
   /** @type {unknown[]} */
   const checks = [];
-  /** @type {{escalations: string[], tokens: number, costUsd: number, checks: unknown[], block?: string, deferred?: boolean}} */
-  const out = { escalations, tokens: 0, costUsd: 0, checks };
+  /** @type {{escalations: string[], tokens: number, costUsd: number, checks: unknown[], messages: string[], block?: string, deferred?: boolean}} */
+  const out = { escalations, tokens: 0, costUsd: 0, checks, messages: /** @type {string[]} */ ([]) };
   const jira = ctx.jira?.site && ctx.jira.credential ? ctx.jira : undefined;
   const defer = (/** @type {string} */ step) => {
     escalations.push(`${step} of ${path} deferred: the hook deadline was reached; it runs on the next stop`);
@@ -169,30 +158,19 @@ async function reviewPlanFile(ctx, file) {
   };
 
   if (remaining(ctx) < MIN_REVIEW_MS) return defer('plan review');
-  const reviews = loadReviews(ctx);
-  if (jira && reviews[file]?.syncedHash === sha256(readFileSync(file))) {
-    // Unchanged since the last sync: no repeated PUTs (and no overwriting edits made in Jira).
-    checks.push({ name: 'jira-sync', skipped: 'unchanged since last sync' });
-  } else if (jira) {
-    try {
-      const sync = await syncPlan(file, { site: jira.site, credential: jira.credential, fetch: jira.fetch, getAuth: jira.getAuth, humanOwner: ctx.humanOwner, humanLabel: ctx.humanLabel, deadline: ctx.deadline });
-      checks.push({ name: 'jira-sync', ok: sync.errors.length === 0, created: sync.created.length, updated: sync.updated.length, orphans: sync.orphans.length });
-      escalations.push(...sync.warnings.map((w) => `Jira sync of ${path}: ${w}`));
-      if (sync.orphans.length > 0) {
-        escalations.push(`Jira issues under the epic of ${path} that are no longer in the plan (not deleted): ${sync.orphans.join(', ')}`);
-      }
-      if (sync.deferred) return defer('the rest of the Jira sync');
-      if (sync.errors.length > 0) {
-        return { ...out, block: `Jira sync of ${path} failed:\n${sync.errors.map((e) => '- ' + e).join('\n')}\n\nFix the cause and stop again.` };
-      }
-      reviews[file] = { ...reviews[file], syncedHash: sha256(readFileSync(file)) };
-      saveReviews(ctx, reviews);
-    } catch (err) {
-      return { ...out, block: `Jira sync of ${path} failed: ${err instanceof Error ? err.message : err}\n\nStop again to retry.` };
+  if (jira) {
+    const sync = await syncPlanFile(ctx, file, path);
+    escalations.push(...sync.escalations);
+    checks.push(...sync.checks);
+    if (sync.deferred) return defer('the rest of the Jira sync');
+    if (sync.needsInitiative) return { ...out, block: `Jira sync of ${path} did not run:\n${sync.error}\n\nFix plan.yaml and stop again.` };
+    if (!sync.ok) {
+      return { ...out, block: sync.thrown ? `Jira sync of ${path} failed: ${sync.error}\n\nStop again to retry.` : `Jira sync of ${path} failed:\n${sync.error}\n\nFix the cause and stop again.` };
     }
   } else {
     escalations.push(`plan review for ${path} ran without Jira sync (${ctx.jiraProblem ? `Jira config problem: ${ctx.jiraProblem}` : 'Jira is not configured'})`);
   }
+  const reviews = loadReviews(ctx);
 
   const planText = readFileSync(file, 'utf8');
   const hash = sha256(planText);
@@ -218,10 +196,17 @@ async function reviewPlanFile(ctx, file) {
   }
   const left = remaining(ctx);
   if (left < MIN_REVIEW_MS) return defer('plan review');
-  const reviewer = ctx.review ?? claudeReview;
-  const result = await reviewer(
+  const result = await reviewWithConfirmation(
     { checklist: readFileSync(CHECKLIST_FILE, 'utf8'), artifacts: [{ name: 'plan.yaml', text: planText }], spec },
-    { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000) },
+    {
+      ...(ctx.review && { review: ctx.review }),
+      timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000),
+      // The confirmation run only happens when the hook deadline still has room for it.
+      rerunOpts: () => {
+        const more = remaining(ctx);
+        return more < MIN_REVIEW_MS ? null : { timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, more - 5000) };
+      },
+    },
   );
   if (!result.ok) {
     reviews[file] = { ...synced, hash, pass: false };
@@ -235,16 +220,20 @@ async function reviewPlanFile(ctx, file) {
   const pass = mustFix.length === 0;
   reviews[file] = { ...synced, hash, pass, findings: result.findings };
   saveReviews(ctx, reviews);
-  checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length });
+  checks.push({ name: 'plan-review', ok: pass, findings: result.findings.length, mustFix: mustFix.length, mustFixFindings: logFindings(mustFix), ...(result.confirmation && { confirmation: result.confirmation }) });
 
-  const text = formatFindings(result.findings, pass);
+  const text = formatFindings(result.findings, pass, result.confirmation?.note);
   const epicKey = plan?.epic?.key;
   if (jira && typeof epicKey === 'string') {
     try {
       const client = createJiraClient({ site: jira.site, fetch: jira.fetch, getAuth: jira.getAuth ?? (() => getAuthHeader(jira.credential)) });
-      await client.addComment(epicKey, toAdf(text));
+      const created = await client.addComment(epicKey, toAdf(text));
+      checks.push({ name: 'plan-comment', ok: true, issue: epicKey, commentId: created?.id });
     } catch (err) {
-      escalations.push(`could not post the plan review comment on ${epicKey}: ${err instanceof Error ? err.message : err}`);
+      const why = `could not post the plan review comment on ${epicKey}: ${err instanceof Error ? err.message : err}`;
+      escalations.push(why);
+      out.messages.push(why);
+      checks.push({ name: 'plan-comment', ok: false, issue: epicKey, error: err instanceof Error ? err.message : String(err) });
     }
   }
   if (!pass) return { ...out, block: `Plan review found must-fix problems in ${path}:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix plan.yaml and stop again.\n\n${text}` };
@@ -292,6 +281,7 @@ async function planClosing(ctx) {
       const rv = await reviewPlanFile(ctx, key);
       escalations.push(...rv.escalations);
       checks.push(...rv.checks);
+      messages.push(...rv.messages);
       tokens += rv.tokens;
       costUsd += rv.costUsd;
       if (rv.deferred) {
@@ -307,6 +297,10 @@ async function planClosing(ctx) {
   savePending(ctx, pending);
   /** @type {HandlerResult} */
   const result = { decision: reasons.length > 0 ? 'block' : 'allow' };
+  const planned = [...new Set(paths.flatMap((k) => planRepos(ctx, k)))];
+  if (planned.length > 0) result.repos = planned;
+  const initiatives = planInitiatives(paths);
+  if (initiatives.length > 0) result.initiatives = initiatives;
   if (reasons.length > 0) result.reason = reasons.join('\n\n');
   if (checks.length > 0) result.checks = checks;
   if (tokens > 0) result.tokens = tokens;
@@ -317,18 +311,53 @@ async function planClosing(ctx) {
 }
 
 /**
+ * plan.written (PostToolUse Write|Edit|MultiEdit of a pending plan.yaml): validate, sync and review
+ * at once. PostToolUse cannot block, so every problem comes back as additionalContext for the model
+ * to fix before it asks for approval. The plan stays pending: the Stop path is the backstop and
+ * skips the sync and review when nothing changed since.
+ * @param {HandlerContext} ctx
+ * @returns {Promise<HandlerResult>}
+ */
+async function planWritten(ctx) {
+  const file = typeof ctx.data.file === 'string' ? planKey(ctx, ctx.data.file) : '';
+  if (!file || !(file in loadPending(ctx))) return { decision: 'allow' };
+  const path = display(ctx, file);
+  const r = validatePlanFile(file);
+  if (!r.ok) {
+    const list = r.missing ? [path + ' does not exist'] : r.errors.map((e) => '- ' + e);
+    return { decision: 'allow', additionalContext: `${path} is ${r.missing ? 'missing' : 'invalid'}:\n${list.join('\n')}\n\nFix plan.yaml (see the work-breakdown practice) before asking for approval.` };
+  }
+  const rv = await reviewPlanFile(ctx, file);
+  /** @type {HandlerResult} */
+  const result = { decision: 'allow' };
+  const planned = planRepos(ctx, file);
+  if (planned.length > 0) result.repos = planned;
+  const initiatives = planInitiatives([file]);
+  if (initiatives.length > 0) result.initiatives = initiatives;
+  if (rv.block) result.additionalContext = rv.block.replace(/\n\n(Fix the cause and stop again|Stop again to retry[^\n]*)\.?$/, '').replace(/ and stop again\./g, ' before asking for approval.');
+  if (rv.checks.length > 0) result.checks = rv.checks;
+  if (rv.tokens > 0) result.tokens = rv.tokens;
+  if (rv.costUsd > 0) result.costUsd = rv.costUsd;
+  if (rv.escalations.length > 0) result.escalation = rv.escalations.join('; ');
+  const notes = [...rv.escalations.filter((e) => e.includes('deferred')), ...rv.messages];
+  if (notes.length > 0) result.systemMessage = notes.join('\n');
+  return result;
+}
+
+/**
  * task.closing: the plan check and the Definition-of-Done gate, each with its own loop-guard
  * counter. Any block wins and reasons are joined.
  * @param {HandlerContext} ctx
  * @returns {Promise<HandlerResult>}
  */
 async function taskClosing(ctx) {
-  const plan = await planClosing(ctx);
+  // A subagent's stop only gates that subagent's files; the plan check belongs to the main agent's Stop.
+  const plan = ctx.data?.agentId ? { decision: /** @type {const} */ ('allow') } : await planClosing(ctx);
   const dod = await runDod(ctx);
   const parts = [plan, dod];
   const blocks = parts.filter((r) => r.decision === 'block');
   /** @type {HandlerResult} */
-  const result = { decision: blocks.length > 0 ? 'block' : 'allow' };
+  const result = { decision: blocks.length > 0 ? 'block' : parts.some((r) => r.decision === 'deferred') ? 'deferred' : 'allow' };
   if (blocks.length > 0) result.reason = blocks.map((r) => r.reason).join('\n\n');
   const messages = parts.map((r) => r.systemMessage).filter(Boolean);
   if (messages.length > 0) result.systemMessage = messages.join('\n');
@@ -338,6 +367,10 @@ async function taskClosing(ctx) {
   if (plan.costUsd) result.costUsd = plan.costUsd;
   const escalations = parts.map((r) => r.escalation).filter(Boolean);
   if (escalations.length > 0) result.escalation = escalations.join('; ');
+  const repos = [...new Set(parts.flatMap((r) => r.repos ?? []))];
+  if (repos.length > 0) result.repos = repos;
+  const initiatives = [...new Set(parts.flatMap((r) => r.initiatives ?? []))];
+  if (initiatives.length > 0) result.initiatives = initiatives;
   return result;
 }
 
@@ -347,9 +380,13 @@ async function taskClosing(ctx) {
  */
 export const defaultHandlers = {
   'plan.drafted': planDrafted,
+  'plan.written': planWritten,
   'plan.approved': planApproved,
   'task.closing': taskClosing,
   'pr.changed': prChanged,
+  'push.requested': pushRequested,
+  'work.scoped': workScoped,
+  'session.started': sessionStarted,
 };
 
 /**

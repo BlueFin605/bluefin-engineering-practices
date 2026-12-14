@@ -132,6 +132,6 @@ describe('mapEvents pr.changed', () => {
 describe('findPrCommand', () => {
   it('splits compound commands and prefers create over push', () => {
     expect(findPrCommand('git push; gh pr create --fill', CWD)?.kind).toBe('create');
-    expect(findPrCommand('false || git push | cat', CWD)).toEqual({ kind: 'push', dir: CWD });
+    expect(findPrCommand('false || git push | cat', CWD)).toEqual({ kind: 'push', dir: CWD, refs: [] });
   });
 });

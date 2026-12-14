@@ -30,7 +30,7 @@ function mockJira({ failComment = false, failCreate = false } = {}) {
     const body = init.body ? JSON.parse(init.body) : undefined;
     calls.push({ method: init.method, path, body });
     const reply = (status, data) => ({ ok: status < 400, status, text: async () => (data ? JSON.stringify(data) : '') });
-    if (/\/comment$/.test(path)) return failComment ? reply(500, { errorMessages: ['down'] }) : reply(201, { id: '1' });
+    if (/\/comment$/.test(path)) return failComment ? reply(500, { errorMessages: ['down'] }) : reply(201, { id: '10360' });
     if (init.method === 'POST') return failCreate ? reply(400, { errorMessages: ['bad'] }) : reply(201, { key: `BEP-${n++}` });
     return reply(204);
   };
@@ -48,6 +48,7 @@ const reviewer = (result) => {
   return { fn, seen };
 };
 const PASS = { ok: true, pass: true, findings: [{ severity: 'note', item: 'size', message: 'fine' }], tokens: 1800, costUsd: 0.01 };
+const FAIL_TWO = { ok: true, pass: false, findings: [{ severity: 'must-fix', item: 'acceptance', itemId: 2, message: 'AC is vague' }, { severity: 'must-fix', item: 'docs', itemId: 4, message: 'no docs task' }] };
 const FAIL = { ok: true, pass: false, findings: [{ severity: 'must-fix', item: 'acceptance', message: 'AC is vague' }, { severity: 'should-fix', item: 'docs', message: 'add a docs task' }] };
 
 const stop = (review, jira, extra = {}) =>
@@ -92,6 +93,7 @@ describe('plan review in task.closing', () => {
     expect(r.decision).toBe('block');
     expect(r.reason).toContain('AC is vague');
     expect(r.reason).toContain('add a docs task');
+    expect(r.checks).toContainEqual(expect.objectContaining({ name: 'plan-review', mustFix: 1, mustFixFindings: [{ item: 'acceptance', message: 'AC is vague' }] }));
     expect(JSON.stringify(comments(jira)[0].body)).toContain('Plan review: FAIL');
     expect(pending()[abs(PLAN)]).toBe(1);
   });
@@ -110,7 +112,7 @@ describe('plan review in task.closing', () => {
 
   it('re-blocks an unchanged plan after a failing review with the stored findings, no reviewer call; reviews again after an edit', async () => {
     const jira = mockJira();
-    const rv = reviewer(() => (rv.seen.calls === 1 ? FAIL : PASS));
+    const rv = reviewer(() => (rv.seen.calls === 1 ? FAIL_TWO : PASS));
     expect((await stop(rv.fn, jira)).decision).toBe('block');
     const again = await stop(rv.fn, jira);
     expect(again.decision).toBe('block');
@@ -121,6 +123,31 @@ describe('plan review in task.closing', () => {
     writeFileSync(join(cwd, PLAN), readFileSync(join(cwd, PLAN), 'utf8').replace('Write schema', 'Write the schema').replace('after: Write schema', 'after: Write the schema'));
     expect((await stop(rv.fn, jira)).decision).toBe('allow');
     expect(rv.seen.calls).toBe(2);
+  });
+
+  it('confirms a single-item failure with one more run: a passing re-run allows with a note on the Epic', async () => {
+    const jira = mockJira();
+    const rv = reviewer(() => (rv.seen.calls === 1 ? { ...FAIL, findings: [{ ...FAIL.findings[0], itemId: 7 }] } : PASS));
+    const r = await stop(rv.fn, jira);
+    expect(r.decision).toBe('allow');
+    expect(rv.seen.calls).toBe(2);
+    expect(r.checks).toContainEqual(expect.objectContaining({ name: 'plan-review', ok: true, confirmation: expect.objectContaining({ ran: true, verdict: 'pass' }) }));
+    expect(JSON.stringify(comments(jira)[0].body)).toContain('raised must-fix on item 7');
+  });
+
+  it('blocks when the confirmation run also fails', async () => {
+    const rv = reviewer(FAIL);
+    const r = await stop(rv.fn, mockJira());
+    expect(r.decision).toBe('block');
+    expect(rv.seen.calls).toBe(2);
+    expect(r.checks).toContainEqual(expect.objectContaining({ name: 'plan-review', confirmation: expect.objectContaining({ ran: true, verdict: 'fail' }) }));
+  });
+
+  it('does not re-run a failure on two distinct checklist items', async () => {
+    const rv = reviewer(FAIL_TWO);
+    const r = await stop(rv.fn, mockJira());
+    expect(r.decision).toBe('block');
+    expect(rv.seen.calls).toBe(1);
   });
 
   it('does not re-sync an unchanged plan while its review keeps failing; re-syncs after an edit', async () => {
@@ -197,6 +224,26 @@ describe('plan review in task.closing', () => {
     expect(r.decision).toBe('allow');
     expect(r.escalation).toContain('could not post the plan review comment on BEP-100');
     expect(pending()).toEqual({});
+  });
+
+  it('returns a systemMessage when the comment cannot be posted, and logs the failed check', async () => {
+    const r = await stop(reviewer(PASS).fn, mockJira({ failComment: true }));
+    expect(r.systemMessage).toContain('could not post the plan review comment on BEP-100');
+    expect(r.checks).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'plan-comment', ok: false, issue: 'BEP-100' })]));
+  });
+
+  it('logs the created comment id on success and sends no systemMessage', async () => {
+    const r = await stop(reviewer(PASS).fn, mockJira());
+    expect(r.checks).toEqual(expect.arrayContaining([{ name: 'plan-comment', ok: true, issue: 'BEP-100', commentId: '10360' }]));
+    expect(r.systemMessage).toBeUndefined();
+  });
+
+  it('puts each finding item in the posted comment body', async () => {
+    const jira = mockJira();
+    await stop(reviewer(FAIL).fn, jira);
+    const body = JSON.stringify(comments(jira)[0].body);
+    expect(body).toContain('[acceptance] AC is vague');
+    expect(body).toContain('[docs] add a docs task');
   });
 
   it('passes the spec named by plan.spec to the reviewer when it exists', async () => {

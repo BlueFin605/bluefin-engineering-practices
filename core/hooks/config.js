@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { loadRepoInitiatives } from './initiative.js';
 
 /**
  * @typedef {object} HookConfig
@@ -8,6 +9,7 @@ import { resolve } from 'node:path';
  * @property {string|undefined} log Absolute JSONL log file.
  * @property {string[]} adapters Absolute adapter module paths.
  * @property {{site: string, credential: string}|undefined} jira Jira site and credential name, when configured.
+ * @property {import('./initiative.js').RepoInitiatives[]|undefined} repos Per-repo Jira initiative config read from `--repo-config-dir <dir>` (the `jira` block of each config.json one level below it: repo, project, active, branches).
  * @property {string|undefined} jiraProblem Why `jira` is undefined although a Jira config was named (unreadable file, missing key, bad block).
  * @property {string|undefined} escalateTo Who a Definition-of-Done escalation tells the agent to ask (BEP_CONFIG `escalateTo`).
  * @property {number|undefined} prDiffLimit Characters of PR diff sent to the reviewer (BEP_CONFIG `prDiffLimit`; default 200000).
@@ -79,11 +81,11 @@ export function parseConfig(argv, env, cwd) {
   /** @type {Record<string, string[]>} */
   const cli = {};
   for (let i = 0; i < argv.length; i += 1) {
-    const m = /^--(pack|profile|log|adapter|jira-config|jira-config-path)(?:=(.*))?$/.exec(argv[i]);
+    const m = /^--(pack|profile|log|adapter|jira-config|jira-config-path|repo-config-dir)(?:=(.*))?$/.exec(argv[i]);
     if (!m) throw new Error(`unknown option "${argv[i]}"`);
     const value = m[2] ?? argv[(i += 1)];
     if (value === undefined) throw new Error(`option --${m[1]} needs a value`);
-    (cli[m[1]] ??= []).push(...(m[1] === 'log' || m[1].startsWith('jira-') ? [value] : list(value)));
+    (cli[m[1]] ??= []).push(...(m[1] === 'log' || m[1].startsWith('jira-') || m[1] === 'repo-config-dir' ? [value] : list(value)));
   }
   /** @type {Record<string, unknown>} */
   let file = {};
@@ -109,6 +111,7 @@ export function parseConfig(argv, env, cwd) {
   return {
     jira: jiraResolved.jira,
     jiraProblem: jiraResolved.problem,
+    repos: cli['repo-config-dir'] ? cli['repo-config-dir'].flatMap((d) => loadRepoInitiatives(resolve(cwd, d))) : undefined,
     escalateTo: typeof file.escalateTo === 'string' && file.escalateTo ? file.escalateTo : undefined,
     prDiffLimit: positiveInt(file, 'prDiffLimit'),
     checkTimeoutMs: positiveInt(file, 'checkTimeoutMs'),

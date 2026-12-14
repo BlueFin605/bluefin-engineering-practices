@@ -8,4 +8,4 @@ You review a work breakdown (`plan.yaml`: epic, stories, tasks) against its spec
 4. Docs and API tasks are present when relevant: a change to README/SYSDOC or to an HTTP API has its own task.
 5. No task is larger than about a day of work for one person. A task that bundles several unrelated changes, or touches many unrelated files, is too big.
 6. Each task is workable from its description and listed files alone, without the plan or conversation for context.
-7. Coverage: the tasks together deliver what the spec asks, and nothing in the plan contradicts the spec.
+7. Coverage: the tasks together deliver what the spec asks, and nothing in the plan contradicts the spec. Must-fix only when a spec requirement or a story scope item has no task at all, or a task contradicts the spec. A requirement that has a task but is covered thinly (a vague task, one task for several requirements, a missing detail) is should-fix.

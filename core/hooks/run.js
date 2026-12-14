@@ -1,11 +1,15 @@
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadPieces } from '../loader/index.js';
-import { appendLog, repoName } from '../log.js';
+import { appendLog, REASON_MAX, repoName, truncate } from '../log.js';
+import { initiativeOfRepo } from './initiative.js';
 import { mapEvents as coreMapEvents } from './core-adapter.js';
 import { contextHandler, defaultHandlers } from './handlers.js';
 import { DEFAULT_DEADLINE_MS } from './limits.js';
-import { readJson, writeJsonAtomic } from '../state.js';
+import { projectRoot, readJson, writeJsonAtomic } from '../state.js';
+import { defaultGit, scanRepos } from './dod.js';
+import { startAgent, stopAgent } from './agents.js';
+import { finalizeSession, hasBaseline, recordEdit, recordSnapshot, takeSnapshot } from './session-files.js';
 import { rmSync } from 'node:fs';
 
 /**
@@ -18,6 +22,7 @@ import { rmSync } from 'node:fs';
  * @property {string} [log]
  * @property {string} [projectDir] Claude Code project directory (CLAUDE_PROJECT_DIR): anchors hook state and relative event paths; default the payload cwd.
  * @property {{site: string, credential: string}} [jira] Jira site and credential name for handlers that touch Jira.
+ * @property {import('./initiative.js').RepoInitiatives[]} [repos] Per-repo Jira initiative config (see `--repo-config-dir`).
  * @property {string} [jiraProblem] Why `jira` is unset although a Jira config was named; shown to the human once per distinct problem.
  * @property {import('./handlers.js').HandlerContext['review']} [review] Plan reviewer override (tests; defaults to `claude -p`).
  * @property {number} [reviewTimeoutMs]
@@ -67,9 +72,12 @@ export function mergeResults(results) {
  */
 export function buildResponse(hookType, merged) {
   const message = merged.systemMessage ? { systemMessage: merged.systemMessage } : {};
+  if (merged.decision === 'block' && hookType === 'PreToolUse') {
+    return { hookSpecificOutput: { hookEventName: hookType, permissionDecision: 'deny', permissionDecisionReason: merged.reason }, ...message };
+  }
   if (merged.decision === 'block') return { decision: 'block', reason: merged.reason, ...message };
-  if (hookType === 'PostToolUse' && merged.additionalContext) {
-    return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: merged.additionalContext }, ...message };
+  if ((hookType === 'PostToolUse' || hookType === 'SessionStart') && merged.additionalContext) {
+    return { hookSpecificOutput: { hookEventName: hookType, additionalContext: merged.additionalContext }, ...message };
   }
   return merged.systemMessage ? message : null;
 }
@@ -108,6 +116,35 @@ async function loadAdapter(a) {
 }
 
 /**
+ * Keep the per-session edited-file list current (see session-files.js): record Write/Edit/MultiEdit,
+ * snapshot dirty paths at the session's first event (SessionStart when registered, else the first tool call), and on Stop attribute what became dirty since.
+ * Never throws: a fault here must not affect the hook's decision.
+ * Returns the repo scan it made (when it made one), so Stop's Definition-of-Done gate can reuse it.
+ * @param {string} hookType
+ * @param {Record<string, any>} payload
+ * @param {import('./session-files.js').SessionCtx} ctx
+ * @param {import('./dod.js').GitRunner} git
+ * @returns {import('./dod.js').RepoScan[]|undefined}
+ */
+function trackSessionFiles(hookType, payload, ctx, git) {
+  try {
+    if (typeof payload.session_id !== 'string' || !payload.session_id) return undefined;
+    if (hookType === 'PostToolUse') recordEdit(ctx, payload);
+    const first = !hasBaseline(ctx);
+    if (!first && hookType !== 'Stop') return undefined;
+    const scans = scanRepos(git, projectRoot(ctx));
+    if (!scans) return undefined;
+    const dirty = takeSnapshot(scans);
+    if (first) recordSnapshot(ctx, dirty);
+    else finalizeSession(ctx, dirty);
+    return scans;
+  } catch (err) {
+    process.stderr.write(`bep: session file tracking failed: ${err instanceof Error ? err.message : err}\n`);
+    return undefined;
+  }
+}
+
+/**
  * Run one hook invocation: map the payload to events, dispatch each to its handler,
  * log one line per event, and build the response. Never throws; a fault in a handler
  * or adapter is logged as an escalation and the event allows (fail open).
@@ -142,6 +179,15 @@ export async function runHook(hookType, payload, config = {}) {
     return { output: null, exitCode: 0 };
   }
 
+  const agentCtx = { cwd, projectDir, stateDir, payload };
+  try {
+    if (hookType === 'SubagentStart') startAgent(agentCtx, payload);
+  } catch (err) {
+    process.stderr.write(`bep: subagent tracking failed: ${err instanceof Error ? err.message : err}\n`);
+  }
+
+  const scans = trackSessionFiles(hookType, payload, { cwd, projectDir, stateDir, payload }, config.git ?? defaultGit);
+
   /** @type {import('../loader/index.js').Piece[]|undefined} */
   let pieces;
   const getPieces = () => (pieces ??= loadPieces([...(config.packs ?? []), ...(config.profiles ?? [])]));
@@ -158,22 +204,38 @@ export async function runHook(hookType, payload, config = {}) {
     /** @type {HandlerResult} */
     let result;
     try {
-      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
+      result = await (handlers[event] ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
     }
+    const named = [...new Set((result.repos ?? []).filter((n) => typeof n === 'string' && n))];
+    // Plan events carry their plan's own initiative; others take each repo's branch-mapped or active one.
+    const given = [...new Set((result.initiatives ?? []).filter((n) => typeof n === 'string' && n))];
+    const initiatives = given.length > 0 ? given : [...new Set((named.length > 0 ? named : [repo]).map((n) => initiativeOfRepo(config.repos, n, { cwd, projectDir: config.projectDir })).filter((n) => n !== undefined))];
+    const why = result.decision === 'block' ? (result.reason ?? result.escalation) : result.escalation;
     log({
       event,
-      repo,
+      repo: named[0] ?? repo,
+      ...(named.length > 1 && { repos: named }),
+      ...(initiatives.length > 0 && { initiative: initiatives[0] }),
+      ...(initiatives.length > 1 && { initiatives }),
       checks: result.checks ?? [],
       decision: result.decision,
       durationMs: Math.round(performance.now() - started),
+      ...(result.additionalContext && { contextChars: result.additionalContext.length }),
       ...(result.tokens !== undefined && { tokens: result.tokens }),
       ...(result.costUsd !== undefined && { costUsd: result.costUsd }),
       ...(result.escalation !== undefined && { escalation: result.escalation }),
+      ...(typeof why === 'string' && why !== '' && { reason: truncate(why, REASON_MAX) }),
     });
     results.push(result);
+  }
+  // A subagent that is blocked keeps running (and keeps deferring); only a clean stop retires it.
+  try {
+    if (hookType === 'SubagentStop' && !results.some((r) => r.decision === 'block')) stopAgent(agentCtx, payload);
+  } catch (err) {
+    process.stderr.write(`bep: subagent tracking failed: ${err instanceof Error ? err.message : err}\n`);
   }
   return { output: results.length ? buildResponse(hookType, mergeResults(results)) : null, exitCode: 0 };
 }
