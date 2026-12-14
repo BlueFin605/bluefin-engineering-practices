@@ -7,7 +7,7 @@ AI-focused engineering practices, plus the hooks and adapters that load and enfo
 - **Definition-of-Done gate.** On `Stop`, the files the session edited select the matching practices and their fast checks (lint, typecheck) run; the agent cannot end its turn while one fails. Dirty files from other sessions or unrelated packages are ignored (a session with neither tracked edits nor a baseline, such as one started before the hook was installed, is gated on every changed file). A branch rule blocks commits on `master`/`main` that are not on origin. A trailer rule blocks commits the session made on its current branch without a `Kanban: <PROJECT>-<n>` trailer (merge commits exempt; key from `trailerKey`). The slow checks (unit tests) run later, on the pull request.
 - **Work-breakdown practice.** The agent writes a machine-readable `plan.yaml` (epic, stories, tasks). The format is validated, synced to Jira, and reviewed by an LLM reviewer.
 - **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run (the lint and typecheck checks again, plus the unit tests) and the diff is reviewed against a checklist; the reviewer is told the repository's visibility (public, private, or unknown, treated as public) so public-only rules apply correctly; the verdict is posted as one PR comment.
-- **Human-only actions.** A `PreToolUse` check denies `gh pr merge`, `gh workflow run`, `gh api` calls to a `/dispatches` path, and any extra commands listed in config `humanOnlyCommands`. The denial names `humanOwner` (else "a human") and tells the agent to raise a human task. Commands are parsed, so `echo "gh pr merge"` and `gh pr view` are allowed.
+- **Human-only actions.** A `PreToolUse` check denies `gh pr merge`, `gh workflow run`, `gh run rerun`, `gh api` calls to a `/dispatches` or `/pulls/N/merge` path, `gh api graphql` merge and auto-merge mutations, and any extra commands listed in config `humanOnlyCommands`. The denial names `humanOwner` (else "a human") and tells the agent to raise a human task. Bash and PowerShell command lines are parsed, wrappers such as `env`, `sudo` and `bash -c` are seen through, and a `gh` or `git push` hidden in `$( … )`, backticks or `eval` is denied; so `echo "gh pr merge"` and `gh pr view` are allowed.
 - **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report. Each line also carries `contextChars` (characters of practice text the event injected) when it injected any. A block or escalation line also carries a short `reason` (first 300 characters), and a reviewer check lists up to 5 must-fix findings (`mustFixFindings`, messages cut to 200 characters, with the `itemId` when the reviewer gave one; a `confirmation` object appears when a single-item failure was re-run). Each line's `repo` is the repo the event was about (a worktree resolves to its main repo); an event that concerned several repos also carries a `repos` array and counts once in each under "By repo". Each line also carries the `initiative` the event belonged to (a plan event's own; otherwise the repo's branch-mapped or active initiative from `--repo-config-dir`), with an `initiatives` array when there is more than one; it is omitted when unknown.
 
 ## Requirements
@@ -42,7 +42,7 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
@@ -54,7 +54,7 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|Write|Edit|MultiEdit",
+        "matcher": "Bash|PowerShell|Write|Edit|MultiEdit",
         "hooks": [
           {
             "type": "command",
@@ -122,7 +122,7 @@ Options go on the command line, or in a JSON file named by the `BEP_CONFIG` envi
 | | `statuses` | Tracker status names, an object with `backlog`, `ready` and `waitingForHuman`. Defaults `Backlog`, `Ready`, `Waiting for Action`. Missing keys keep their default. |
 | | `protectedBranches` | Branches the Definition-of-Done branch rule guards: commits on them that are not on origin block. A non-empty list of names. Default `["master", "main"]`. |
 | | `trailerKey` | Commit trailer key that names the ticket. Every commit the session makes needs `<trailerKey>: <PROJECT>-<n>` or Stop blocks. A git trailer key (letters, digits, hyphens). Default `Kanban`. |
-| | `humanOnlyCommands` | Extra commands only the human may run, added to the built-in `gh pr merge`, `gh workflow run` and `gh api .../dispatches`. A list of strings, each the leading words of a command, such as `["npm run deploy", "terraform apply"]`; a command matches when it starts with those words. A value that is not a list of non-empty strings is ignored with a warning. |
+| | `humanOnlyCommands` | Extra commands only the human may run, added to the built-in `gh pr merge`, `gh workflow run`, `gh run rerun`, `gh api .../dispatches`, `gh api .../pulls/N/merge` and the `gh api graphql` merge mutations. A list of strings, each the leading words of a command, such as `["npm run deploy", "terraform apply"]`; a command matches when it starts with those words. A value that is not a list of non-empty strings is ignored with a warning. |
 | | `escalateTo` | Who the agent is told to ask after repeated gate failures. Default: the human owner. |
 | | `checkTimeoutMs` | Timeout per check. Default 120000. |
 | | `reviewTimeoutMs` | Timeout for one review. Default 100000. |
@@ -178,11 +178,11 @@ A piece with no `check` is guidance only. For `pr.changed`, text-only pieces bec
 | `pr.changed` | A pull request was opened or its branch was pushed; checks and review re-run. |
 | `plan.written` | A pending `plan.yaml` was written or edited; it is validated, synced and reviewed at once. |
 | `session.started` | A session started, resumed, cleared or compacted; pieces with a `check` run as a repository audit (at most once per repo per 24 hours, never blocking). |
-| `push.requested` | The agent is about to run `git push`; a push to, or deletion of, a protected branch (default `master`, `main`; config `protectedBranches`) is denied, as is a push to a branch whose PR has already merged. |
-| `action.requested` | The agent is about to run a Bash command (`PreToolUse`); `gh pr merge`, `gh workflow run`, `gh api .../dispatches` and any config `humanOnlyCommands` are denied, naming the `humanOwner`. |
+| `push.requested` | The agent is about to run `git push`; a push to, or deletion of, a protected branch (default `master`, `main`; config `protectedBranches`), including by glob refspec, `--all` or `--mirror`, is denied, as is a push to a branch whose PR has already merged. |
+| `action.requested` | The agent is about to run a Bash or PowerShell command (`PreToolUse`); `gh pr merge`, `gh workflow run`, `gh run rerun`, `gh api` merge and dispatch routes and any config `humanOnlyCommands` are denied, naming the `humanOwner`. |
 | `work.scoped` | An AI-DLC intent was created or its repos changed; advisory check that its description does not name a repo outside its scope. |
 
-The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash call running `git push` becomes `push.requested`, which is denied when it targets a protected branch (use a feature branch and a pull request) or the branch's PR has already merged (`core/hooks/pre-tool-use.js`, registered under `PreToolUse` above). The same call also raises `action.requested` for every parsed command, which the human-only check may deny. Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events and `work.scoped`: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
+The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash or PowerShell call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash or PowerShell call running `git push` becomes `push.requested`, which is denied when it targets a protected branch (use a feature branch and a pull request) or the branch's PR has already merged (`core/hooks/pre-tool-use.js`, registered under `PreToolUse` above). The same call also raises `action.requested` for every parsed command, which the human-only check may deny. Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events and `work.scoped`: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
 
 ## Failure behavior
 

@@ -94,7 +94,7 @@ describe('parseConfig humanOnlyCommands', () => {
   it('is absent by default and keeps the built-in commands', () => {
     const c = withFile({});
     expect(c.humanOnlyCommands).toBeUndefined();
-    expect(humanOnlyCommands(c)).toEqual([['gh', 'pr', 'merge'], ['gh', 'workflow', 'run']]);
+    expect(humanOnlyCommands(c)).toEqual([['gh', 'pr', 'merge'], ['gh', 'workflow', 'run'], ['gh', 'run', 'rerun']]);
   });
   it('extends the built-in commands with a valid list', () => {
     const c = withFile({ humanOnlyCommands: ['npm run deploy'] });
@@ -105,7 +105,7 @@ describe('parseConfig humanOnlyCommands', () => {
     for (const bad of ['npm run deploy', ['ok', 3], [''], { a: 1 }]) {
       const c = withFile({ humanOnlyCommands: bad });
       expect(c.configWarnings.join(' ')).toContain('humanOnlyCommands');
-      expect(humanOnlyCommands(c)).toHaveLength(2);
+      expect(humanOnlyCommands(c)).toHaveLength(3);
     }
   });
 });

@@ -173,3 +173,72 @@ describe('protected branches', () => {
     expect(await denied('git push origin master', git(), { protectedBranches: ['release'] })).toBeUndefined();
   });
 });
+
+describe('protected-branch bypasses (BEP-110)', () => {
+  const decide = async (command, opts = {}) => {
+    const exec = gh('[]');
+    const payload = { ...pre(command), ...(opts.tool && { tool_name: opts.tool }) };
+    const { output } = await runHook('PreToolUse', payload, { exec, git: opts.git ?? git(), sleep: () => {}, log: undefined, projectDir: CWD });
+    return output?.hookSpecificOutput?.permissionDecision ?? 'allow';
+  };
+  it.each([
+    'echo hi\ngit push origin master',
+    'git push origin master 2>&1',
+    'git push origin master 2> /dev/null',
+    'git push -o ci.skip origin master',
+    'git push --push-option ci.skip origin master',
+    'git push --receive-pack git-receive-pack origin master',
+    'git push --repo origin origin master',
+    'git --git-dir .git push origin master',
+    'git --work-tree . push origin master',
+    'git --namespace x push origin master',
+    'git push origin "refs/heads/*:refs/heads/*"',
+    'git push origin "ma*"',
+    'git push --mirror origin',
+    'FOO=1 git push origin master',
+    'env git push origin master',
+    'sudo git push origin master',
+    '/usr/bin/git push origin master',
+    'git.exe push origin master',
+    '( git push origin master )',
+    'bash -c "git push origin master"',
+    'git push origin $BRANCH',
+    'git push origin HEAD:ma{s,}ter',
+  ])('denies %s', async (command) => {
+    expect(await decide(command)).toBe('deny');
+  });
+  it('treats @ like HEAD', async () => {
+    expect(await decide('git push origin @', { git: git('master') })).toBe('deny');
+    expect(await decide('git push origin @', { git: git('feature/x') })).toBe('allow');
+  });
+  it('denies --all only when a protected branch exists locally', async () => {
+    const heads = (list) => vi.fn((args) => {
+      if (args[0] === 'for-each-ref') return list.join('\n');
+      if (args[0] === 'symbolic-ref') return 'feature/x\n';
+      throw new Error(`unexpected git ${args.join(' ')}`);
+    });
+    expect(await decide('git push --all origin', { git: heads(['feature/x', 'master']) })).toBe('deny');
+    expect(await decide('git push --all origin', { git: heads(['feature/x']) })).toBe('allow');
+    expect(await decide('git push --all origin', { git: () => { throw new Error('boom'); } })).toBe('deny');
+  });
+  it('allows a feature push from a master checkout', async () => {
+    expect(await decide('git push -u origin feature/x', { git: git('master') })).toBe('allow');
+  });
+  it('guards the PowerShell tool too', async () => {
+    expect(await decide('git push origin master', { tool: 'PowerShell' })).toBe('deny');
+    expect(await decide('cd sub; & git.exe push origin master 2>&1', { tool: 'PowerShell' })).toBe('deny');
+    expect(await decide('git push origin feature/x', { tool: 'PowerShell' })).toBe('allow');
+  });
+  it('denies a push hidden in a substitution or eval', async () => {
+    for (const c of ['echo $(git push origin master)', 'echo `git push origin x`', 'eval "git push origin master"']) {
+      expect(await decide(c)).toBe('deny');
+    }
+  });
+  it('fails closed when the protected-branch check throws', async () => {
+    const { output } = await runHook('PreToolUse', pre('git push origin master'), {
+      exec: gh('[]'), git: git(), sleep: () => {}, log: undefined, projectDir: CWD, protectedBranches: /** @type {any} */ (42),
+    });
+    expect(output.hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(output.hookSpecificOutput.permissionDecisionReason).toMatch(/could not check/);
+  });
+});

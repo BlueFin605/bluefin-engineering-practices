@@ -70,10 +70,10 @@ export const trailerKey = (config) => config?.trailerKey ?? DEFAULT_TRAILER_KEY;
 
 /**
  * Command prefixes nobody but the human runs, whatever the config says. Each is the leading
- * words of a command; `gh api` calls to a `/dispatches` path are handled separately (see human-only.js).
+ * words of a command; `gh api` calls to `/dispatches` and `/pulls/N/merge` paths and GraphQL merge mutations are handled separately (see human-only.js).
  * @type {readonly string[]}
  */
-export const DEFAULT_HUMAN_ONLY_COMMANDS = Object.freeze(['gh pr merge', 'gh workflow run']);
+export const DEFAULT_HUMAN_ONLY_COMMANDS = Object.freeze(['gh pr merge', 'gh workflow run', 'gh run rerun']);
 
 /**
  * The human-only command prefixes in force: the built-in ones plus any configured, each as a list of words.
