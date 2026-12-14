@@ -42,7 +42,7 @@ flowchart LR
 
 ## Events
 
-Four neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `plan.drafted`, `plan.approved`, `task.closing`, `pr.changed`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
+Five neutral events (a subagent's stop raises `task.closing` scoped to that subagent, see [Subagents](#subagents)): `plan.drafted`, `plan.written`, `plan.approved`, `task.closing`, `pr.changed`. Adapters turn a hook payload into zero or more `{event, data}`; the core adapter always runs first, project adapters follow. An event with no registered handler just injects the matching pieces as context. Handlers can be overridden per event through `RunConfig.handlers`.
 
 ## Loader
 
@@ -68,7 +68,7 @@ Loop guards: consecutive identical blocks are counted per concern (Definition of
 
 ## Plans
 
-`plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.approved` later moves the tickets to `Ready`; tasks for the human owner go to a waiting state instead (labelled `human`, or the BEP_CONFIG `humanLabel`).
+`plan.drafted` injects the work-breakdown piece and records the expected `plan.yaml` as pending. On `task.closing` a pending plan blocks until it exists and validates against `plan.schema.json`. A valid plan is synced to Jira (only when it changed since its last sync), reviewed, and the verdict posted on the epic. `plan.written` (PostToolUse `Write`/`Edit`/`MultiEdit` of a pending `plan.yaml`) runs the same validate, sync and review at once, so keys exist before approval; PostToolUse cannot block, so errors and must-fix findings come back as `additionalContext`, and the plan stays pending for the Stop backstop (which skips unchanged work). `plan.approved` later moves the tickets to `Ready`; tasks for the human owner go to a waiting state instead (labelled `human`, or the BEP_CONFIG `humanLabel`).
 
 ## Reviewer
 

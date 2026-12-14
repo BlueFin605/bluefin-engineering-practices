@@ -319,6 +319,36 @@ async function planClosing(ctx) {
 }
 
 /**
+ * plan.written (PostToolUse Write|Edit|MultiEdit of a pending plan.yaml): validate, sync and review
+ * at once. PostToolUse cannot block, so every problem comes back as additionalContext for the model
+ * to fix before it asks for approval. The plan stays pending: the Stop path is the backstop and
+ * skips the sync and review when nothing changed since.
+ * @param {HandlerContext} ctx
+ * @returns {Promise<HandlerResult>}
+ */
+async function planWritten(ctx) {
+  const file = typeof ctx.data.file === 'string' ? planKey(ctx, ctx.data.file) : '';
+  if (!file || !(file in loadPending(ctx))) return { decision: 'allow' };
+  const path = display(ctx, file);
+  const r = validatePlanFile(file);
+  if (!r.ok) {
+    const list = r.missing ? [path + ' does not exist'] : r.errors.map((e) => '- ' + e);
+    return { decision: 'allow', additionalContext: `${path} is ${r.missing ? 'missing' : 'invalid'}:\n${list.join('\n')}\n\nFix plan.yaml (see the work-breakdown practice) before asking for approval.` };
+  }
+  const rv = await reviewPlanFile(ctx, file);
+  /** @type {HandlerResult} */
+  const result = { decision: 'allow' };
+  if (rv.block) result.additionalContext = rv.block.replace(/\n\n(Fix the cause and stop again|Stop again to retry[^\n]*)\.?$/, '').replace(/stop again\./g, 'before asking for approval.');
+  if (rv.checks.length > 0) result.checks = rv.checks;
+  if (rv.tokens > 0) result.tokens = rv.tokens;
+  if (rv.costUsd > 0) result.costUsd = rv.costUsd;
+  if (rv.escalations.length > 0) result.escalation = rv.escalations.join('; ');
+  const deferred = rv.escalations.filter((e) => e.includes('deferred'));
+  if (deferred.length > 0) result.systemMessage = deferred.join('\n');
+  return result;
+}
+
+/**
  * task.closing: the plan check and the Definition-of-Done gate, each with its own loop-guard
  * counter. Any block wins and reasons are joined.
  * @param {HandlerContext} ctx
@@ -350,6 +380,7 @@ async function taskClosing(ctx) {
  */
 export const defaultHandlers = {
   'plan.drafted': planDrafted,
+  'plan.written': planWritten,
   'plan.approved': planApproved,
   'task.closing': taskClosing,
   'pr.changed': prChanged,

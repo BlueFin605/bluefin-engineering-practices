@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { tokenize } from '../shell.js';
 import { GH_TIMEOUT_MS, execWithRetry } from './retry.js';
 
@@ -97,6 +97,13 @@ export function mapEvents(hookType, payload, opts = {}) {
     const agentId = typeof payload.agent_id === 'string' && payload.agent_id ? payload.agent_id : undefined;
     if (!agentId) return [];
     return [{ event: 'task.closing', data: { stopHookActive: payload.stop_hook_active === true, agentId, ...(typeof payload.agent_type === 'string' && { agentType: payload.agent_type }) } }];
+  }
+  if (hookType === 'PostToolUse' && ['Write', 'Edit', 'MultiEdit'].includes(payload.tool_name)) {
+    // A written plan.yaml is validated, synced and reviewed at once; the handler ignores files that are not pending.
+    const p = payload.tool_input?.file_path;
+    if (typeof p !== 'string' || basename(p.replace(/\\/g, '/')) !== 'plan.yaml') return [];
+    const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+    return [{ event: 'plan.written', data: { file: resolve(cwd, p).replace(/\\/g, '/') } }];
   }
   if (hookType !== 'PostToolUse' || payload.tool_name !== 'Bash') return [];
   const command = payload.tool_input?.command;
