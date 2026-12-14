@@ -132,7 +132,7 @@ function declaredSubmodules(git, root) {
  * @param {string} cwd
  * @returns {RepoScan[]|null} null when `cwd` is not in a git repository.
  */
-function scanRepos(git, cwd) {
+export function scanRepos(git, cwd) {
   let top;
   try {
     top = resolve(git(['rev-parse', '--show-toplevel'], cwd).trim());

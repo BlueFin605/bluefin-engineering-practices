@@ -25,6 +25,7 @@ flowchart LR
 | `core/hooks/core-adapter.js` | Built-in adapter: `Stop` to `task.closing`; `gh pr create` / `git push` to `pr.changed`. |
 | `core/hooks/handlers.js` | Default handler per event (`plan.drafted`, `task.closing`; others delegate below). |
 | `core/hooks/dod.js` | Definition-of-Done gate: change detection, branch rule, loop guard. |
+| `core/hooks/session-files.js` | Per-session list of files edited (`session-files.json`): `sessionFiles(ctx)` is what the gate reads. |
 | `core/hooks/plan-approved.js` | `plan.approved`: moves plan tickets to `Ready`. |
 | `core/hooks/pr-review.js` | `pr.changed`: re-run checks, review the diff, post one comment. |
 | `core/hooks/limits.js` | Default timeouts and deadline helper. |
@@ -50,6 +51,10 @@ Pieces are markdown files with YAML frontmatter (`id`, `events`, optional `paths
 `task.closing` scans the repo and its initialised submodules with a few cheap `git status` calls, fingerprints the state, and allows immediately when nothing changed. Otherwise it runs each matching piece's `check` in the nearest package directory, caches the passing diff hash (an unchanged diff is not re-checked), and blocks with the failing output tail. The branch rule blocks unpushed commits on `master`/`main`. The same checks re-run for a PR's files on `pr.changed`.
 
 Loop guards: consecutive identical blocks are counted per concern (Definition of Done, pending plans, PR); on the third while `stop_hook_active`, the gate allows and records an escalation naming `escalateTo`.
+
+## Session files
+
+`runHook` keeps `<state dir>/session-files.json`, keyed by the payload `session_id`. On PostToolUse `Write`/`Edit`/`MultiEdit` it records the absolute `file_path` (with `agent_id`/`agent_type` when the payload has them). At the session's first event it snapshots the dirty paths across the repo and submodules; on Stop, paths dirty now but absent from that snapshot are added as `bash` files (formatters, `git mv`). Sessions expire after 7 days and each keeps at most 2000 files. `sessionFiles(ctx)` returns the paths, `sessionFileEntries(ctx)` adds attribution. Tracking never affects a hook decision, and the gate does not use it yet. The snapshot is taken after the first tool ran, so a Bash change made by that very first call is not attributed.
 
 ## Plans
 

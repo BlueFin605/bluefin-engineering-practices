@@ -6,6 +6,8 @@ import { mapEvents as coreMapEvents } from './core-adapter.js';
 import { contextHandler, defaultHandlers } from './handlers.js';
 import { DEFAULT_DEADLINE_MS } from './limits.js';
 import { readJson, writeJsonAtomic } from '../state.js';
+import { defaultGit, scanRepos } from './dod.js';
+import { finalizeSession, hasBaseline, recordEdit, recordSnapshot, takeSnapshot } from './session-files.js';
 import { rmSync } from 'node:fs';
 
 /**
@@ -108,6 +110,31 @@ async function loadAdapter(a) {
 }
 
 /**
+ * Keep the per-session edited-file list current (see session-files.js): record Write/Edit/MultiEdit,
+ * snapshot dirty paths at the session's first event, and on Stop attribute what became dirty since.
+ * Never throws: a fault here must not affect the hook's decision.
+ * @param {string} hookType
+ * @param {Record<string, any>} payload
+ * @param {import('./session-files.js').SessionCtx} ctx
+ * @param {import('./dod.js').GitRunner} git
+ */
+function trackSessionFiles(hookType, payload, ctx, git) {
+  try {
+    if (typeof payload.session_id !== 'string' || !payload.session_id) return;
+    if (hookType === 'PostToolUse') recordEdit(ctx, payload);
+    const first = !hasBaseline(ctx);
+    if (!first && hookType !== 'Stop') return;
+    const scans = scanRepos(git, ctx.cwd);
+    if (!scans) return;
+    const dirty = takeSnapshot(scans);
+    if (first) recordSnapshot(ctx, dirty);
+    else finalizeSession(ctx, dirty);
+  } catch (err) {
+    process.stderr.write(`bep: session file tracking failed: ${err instanceof Error ? err.message : err}\n`);
+  }
+}
+
+/**
  * Run one hook invocation: map the payload to events, dispatch each to its handler,
  * log one line per event, and build the response. Never throws; a fault in a handler
  * or adapter is logged as an escalation and the event allows (fail open).
@@ -141,6 +168,8 @@ export async function runHook(hookType, payload, config = {}) {
     log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `adapter error: ${err.message}` });
     return { output: null, exitCode: 0 };
   }
+
+  trackSessionFiles(hookType, payload, { cwd, projectDir, stateDir, payload }, config.git ?? defaultGit);
 
   /** @type {import('../loader/index.js').Piece[]|undefined} */
   let pieces;

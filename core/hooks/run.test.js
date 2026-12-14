@@ -132,3 +132,26 @@ describe('jira config problem', () => {
     }
   });
 });
+
+describe('runHook session file tracking', () => {
+  it('records edits, snapshots at the first event and attributes Bash changes on Stop', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-sf-')).replace(/\\/g, '/');
+    try {
+      const status = (files) => `# branch.oid abc\0# branch.head feature/x\0${files.map((f) => `? ${f}\0`).join('')}`;
+      let dirty = ['pre.ts'];
+      const git = (args) => (args[0] === 'rev-parse' ? `${dir}/repo\n` : args[0] === 'status' ? status(dirty) : '');
+      const base = { session_id: 's1', cwd: `${dir}/repo` };
+      const config = { projectDir: `${dir}/repo`, log: `${dir}/state/log.jsonl`, git, handlers: { 'task.closing': () => ({ decision: 'allow' }) } };
+      await runHook('PostToolUse', { ...base, tool_name: 'Edit', tool_input: { file_path: `${dir}/repo/a.ts` }, agent_id: 'ag1' }, config);
+      dirty = ['pre.ts', 'a.ts', 'fmt.ts'];
+      await runHook('Stop', { ...base, stop_hook_active: false }, config);
+      const { sessionFileEntries } = await import('./session-files.js');
+      expect(sessionFileEntries({ cwd: `${dir}/repo`, stateDir: `${dir}/state` }, 's1')).toEqual([
+        { file: `${dir}/repo/a.ts`, source: 'edit', agentId: 'ag1' },
+        { file: `${dir}/repo/fmt.ts`, source: 'bash' },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
