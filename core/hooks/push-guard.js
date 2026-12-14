@@ -3,6 +3,9 @@ import { protectedBranches } from './config.js';
 import { defaultGit } from './dod.js';
 import { execWithRetry } from './retry.js';
 
+/** Revision suffixes (`~2`, `^`, `^0`, `@{0}`), which are never part of a branch name. */
+const REVISION_SUFFIX = /(?:[~^]\d*|@\{[^}]*\})+$/;
+
 /**
  * The branch a refspec writes to on the remote, or undefined for tags and anything that is not a branch.
  * `x` and `HEAD:x` and `src:refs/heads/x` give `x`; bare `HEAD` or `@` gives `HEAD` (the caller resolves it).
@@ -12,7 +15,8 @@ import { execWithRetry } from './retry.js';
  */
 export function refspecBranch(refspec) {
   const spec = refspec.replace(/^\+/, '');
-  const dst = spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec;
+  const raw = spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec;
+  const dst = raw.replace(REVISION_SUFFIX, ''); // `master~0`, `master^`, `master@{0}` still write to master
   if (!dst || dst.startsWith('refs/tags/') || dst === 'tag') return undefined;
   if (dst === '@') return 'HEAD';
   return dst.replace(/^refs\/heads\//, '');

@@ -136,6 +136,22 @@ describe('mapEvents pr.changed', () => {
   });
 });
 
+describe('mapEvents pr.changed with several pushes (BEP-117)', () => {
+  const post = (command) => ({ tool_name: 'Bash', cwd: CWD, tool_input: { command }, tool_response: '' });
+  const view = () => vi.fn(() => JSON.stringify({ number: 7, url: 'u', state: 'OPEN' }));
+  it('emits one pr.changed for pushes from the same directory', () => {
+    const exec = view();
+    const events = mapEvents('PostToolUse', post('git push origin a && git push origin b'), { exec });
+    expect(events).toHaveLength(1);
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
+  it('emits one per directory and skips deleting pushes', () => {
+    const events = mapEvents('PostToolUse', post('git push origin a; cd sub && git push origin b; git push --delete origin c'), { exec: view() });
+    expect(events.map((e) => e.data.repoDir)).toEqual([CWD, resolve(CWD, 'sub')]);
+    expect(mapEvents('PostToolUse', post('git push --delete origin a'), { exec: view() })).toEqual([]);
+  });
+});
+
 describe('findPrCommand', () => {
   it('splits compound commands and prefers create over push', () => {
     expect(findPrCommand('git push; gh pr create --fill', CWD)?.kind).toBe('create');

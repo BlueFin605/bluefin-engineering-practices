@@ -33,43 +33,71 @@ const PUSH_VALUE_OPTIONS = new Set(['-o', '--push-option', '--repo', '--receive-
 /** A redirection left in the arguments (`2>&1`, `>out`, `&>x`). */
 const REDIRECTION = /^(\d*[<>]|&>|>&)/;
 
+/** @typedef {{kind: 'push', dir: string, refs: string[], deleting?: boolean, all?: boolean, mirror?: boolean}} PushCommand */
+
+/**
+ * Every `git push` in the command, in order, with `cd` tracking. Dry runs and tags-only pushes are skipped.
+ * Each carries its non-flag arguments (`refs`: remote, then refspecs; option values and redirections are skipped),
+ * `deleting` when it removes a remote branch (`--delete`, `-d`, `:x`), and `all` / `mirror` for `--all` (`--branches`) / `--mirror`.
+ * A repository given as `--repo=x` or `--repo x` becomes `refs[0]`, so every positional word is a refspec.
+ * @param {string} command
+ * @param {string} cwd
+ * @param {{dialect?: import('./git-command.js').Dialect}} [opts]
+ * @returns {PushCommand[]}
+ */
+export function findPushCommands(command, cwd, opts = {}) {
+  /** @type {PushCommand[]} */
+  const pushes = [];
+  for (const c of shellCommands(command, cwd, opts)) {
+    if (c.program !== 'git' || c.sub !== 'push') continue;
+    pushes.push(...parsePush(c));
+  }
+  return pushes;
+}
+
+/** @param {import('./git-command.js').ShellCommand} c @returns {PushCommand[]} */
+function parsePush(c) {
+  /** @type {string[]} */
+  const flags = [];
+  /** @type {string[]} */
+  const refs = [];
+  /** @type {string|undefined} */
+  let repo;
+  let options = true;
+  for (let i = 0; i < c.args.length; i += 1) {
+    const t = c.args[i];
+    if (REDIRECTION.test(t)) continue;
+    if (options && t === '--') options = false;
+    else if (options && t.startsWith('-') && t.length > 1) {
+      flags.push(t);
+      if (t.startsWith('--repo=')) repo = t.slice('--repo='.length);
+      else if (PUSH_VALUE_OPTIONS.has(t)) {
+        if (t === '--repo') repo = c.args[i + 1];
+        i += 1;
+      }
+    } else refs.push(t);
+  }
+  if (repo !== undefined) refs.unshift(repo);
+  const tagsOnly = flags.includes('--tags') && refs.length <= 1;
+  if (flags.some((f) => f === '--dry-run' || f === '-n') || tagsOnly) return [];
+  const deleting = flags.some((f) => f === '--delete' || f === '-d') || refs.slice(1).some((r) => r.startsWith(':'));
+  const all = flags.some((f) => f === '--all' || f === '--branches');
+  const mirror = flags.includes('--mirror');
+  return [{ kind: 'push', dir: c.dir, refs, ...(deleting && { deleting }), ...(all && { all }), ...(mirror && { mirror }) }];
+}
+
 /**
  * Walk the command's segments tracking `cd <dir>`, and find a PR-affecting git/gh invocation.
  * @param {string} command
  * @param {string} cwd
  * @param {{dialect?: import('./git-command.js').Dialect}} [opts] Shell dialect: `powershell` for the PowerShell tool.
- * @returns {{kind: 'create'|'push', dir: string, refs?: string[], deleting?: boolean, all?: boolean, mirror?: boolean}|undefined} `create` wins over `push`; a push carries its non-flag arguments (`refs`: remote, then refspecs; option values and redirections are skipped), `deleting` when it removes a remote branch (`--delete`, `-d`, `:x`), and `all` / `mirror` for `--all` (`--branches`) / `--mirror`. Dry runs and tags-only pushes are skipped.
+ * @returns {{kind: 'create', dir: string}|PushCommand|undefined} `create` wins over `push`; of several pushes the first is returned (see `findPushCommands` for all).
  */
 export function findPrCommand(command, cwd, opts = {}) {
-  /** @type {{kind: 'create'|'push', dir: string, refs: string[], deleting?: boolean, all?: boolean, mirror?: boolean}|undefined} */
-  let push;
   for (const c of shellCommands(command, cwd, opts)) {
-    if (c.program === 'gh' && c.args[0] === 'pr' && c.args[1] === 'create') {
-      return { kind: 'create', dir: c.dir };
-    } else if (c.program === 'git' && c.sub === 'push' && !push) {
-      /** @type {string[]} */
-      const flags = [];
-      /** @type {string[]} */
-      const refs = [];
-      let options = true;
-      for (let i = 0; i < c.args.length; i += 1) {
-        const t = c.args[i];
-        if (REDIRECTION.test(t)) continue;
-        if (options && t === '--') options = false;
-        else if (options && t.startsWith('-') && t.length > 1) {
-          flags.push(t);
-          if (PUSH_VALUE_OPTIONS.has(t)) i += 1;
-        } else refs.push(t);
-      }
-      const tagsOnly = flags.includes('--tags') && refs.length <= 1;
-      if (flags.some((f) => f === '--dry-run' || f === '-n') || tagsOnly) continue;
-      const deleting = flags.some((f) => f === '--delete' || f === '-d') || refs.slice(1).some((r) => r.startsWith(':'));
-      const all = flags.some((f) => f === '--all' || f === '--branches');
-      const mirror = flags.includes('--mirror');
-      push = { kind: 'push', dir: c.dir, refs, ...(deleting && { deleting }), ...(all && { all }), ...(mirror && { mirror }) };
-    }
+    if (c.program === 'gh' && c.args[0] === 'pr' && c.args[1] === 'create') return { kind: 'create', dir: c.dir };
   }
-  return push;
+  return findPushCommands(command, cwd, opts)[0];
 }
 
 /** @param {unknown} response Bash tool_response @returns {string} */
@@ -149,32 +177,45 @@ export function mapEvents(hookType, payload, opts = {}) {
   if (!/\b(gh|git)\b/i.test(command)) return requested;
   const exec = opts.exec ?? defaultExec;
   try {
+    if (hookType === 'PreToolUse') {
+      return [...requested, ...findPushCommands(command, cwd, { dialect }).map((p) => ({ event: 'push.requested', data: { repoDir: p.dir, refs: p.refs, ...(p.deleting && { deleting: true }), ...(p.all && { all: true }), ...(p.mirror && { mirror: true }) } }))];
+    }
     const found = findPrCommand(command, cwd, { dialect });
     if (!found) return requested;
-    if (hookType === 'PreToolUse') {
-      if (found.kind !== 'push') return requested;
-      return [...requested, { event: 'push.requested', data: { repoDir: found.dir, refs: found.refs ?? [], ...(found.deleting && { deleting: true }), ...(found.all && { all: true }), ...(found.mirror && { mirror: true }) } }];
-    }
-    if (found.kind === 'push' && found.deleting) return []; // deleting a branch changes no pull request
     if (found.kind === 'create') {
       const m = PR_URL.exec(stdoutOf(payload.tool_response));
       if (m) return [{ event: 'pr.changed', data: { repoDir: found.dir, pr: Number(m[2]), url: m[0] } }];
+      return prChanged(found.dir, exec, opts);
     }
-    let view;
-    try {
-      view = JSON.parse(execWithRetry(exec, 'gh', ['pr', 'view', '--json', 'number,url,state'], found.dir, opts));
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      const stderr = String(/** @type {any} */ (err)?.stderr ?? '');
-      // A branch with no PR is the normal case for most pushes: nothing to review, nothing to report.
-      if (NO_PR.test(`${reason} ${stderr}`)) return [];
-      process.stderr.write(`bep: pr.changed detection failed: ${reason}\n`);
-      return [{ event: 'pr.changed', data: { repoDir: found.dir, unavailable: reason.split(/\r?\n/)[0] } }];
-    }
-    if (view?.state !== 'OPEN' || !Number.isInteger(view.number)) return [];
-    return [{ event: 'pr.changed', data: { repoDir: found.dir, pr: view.number, url: typeof view.url === 'string' ? view.url : undefined } }];
+    // One pr.changed per directory: pushes from the same directory share a branch and so a pull request;
+    // deleting a branch changes no pull request.
+    const dirs = [...new Set(findPushCommands(command, cwd, { dialect }).filter((p) => !p.deleting).map((p) => p.dir))];
+    return dirs.flatMap((dir) => prChanged(dir, exec, opts));
   } catch (err) {
     process.stderr.write(`bep: pr.changed detection failed: ${err instanceof Error ? err.message : err}\n`);
     return [];
   }
+}
+
+/**
+ * `pr.changed` for the branch checked out in `dir`: its open PR, `unavailable` when `gh` fails, nothing when it has no PR.
+ * @param {string} dir
+ * @param {Exec} exec
+ * @param {{deadline?: number, sleep?: (ms: number) => void}} opts
+ * @returns {Array<{event: string, data: Record<string, any>}>}
+ */
+function prChanged(dir, exec, opts) {
+  let view;
+  try {
+    view = JSON.parse(execWithRetry(exec, 'gh', ['pr', 'view', '--json', 'number,url,state'], dir, opts));
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const stderr = String(/** @type {any} */ (err)?.stderr ?? '');
+    // A branch with no PR is the normal case for most pushes: nothing to review, nothing to report.
+    if (NO_PR.test(`${reason} ${stderr}`)) return [];
+    process.stderr.write(`bep: pr.changed detection failed: ${reason}\n`);
+    return [{ event: 'pr.changed', data: { repoDir: dir, unavailable: reason.split(/\r?\n/)[0] } }];
+  }
+  if (view?.state !== 'OPEN' || !Number.isInteger(view.number)) return [];
+  return [{ event: 'pr.changed', data: { repoDir: dir, pr: view.number, url: typeof view.url === 'string' ? view.url : undefined } }];
 }

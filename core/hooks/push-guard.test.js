@@ -207,6 +207,38 @@ describe('protected-branch bypasses (BEP-110)', () => {
   ])('denies %s', async (command) => {
     expect(await decide(command)).toBe('deny');
   });
+  it.each([
+    'git push origin feature/x; git push origin master',
+    'git push origin feature/x && git push origin main',
+    'git push --repo=origin master',
+    'git push --repo origin master',
+    'git push --push-option=x origin master',
+    'git push --receive-pack=x origin master',
+    'git push --exec=x origin master',
+    'git push origin master~0',
+    'git push origin master^',
+    'git push origin master^0',
+    'git push origin master@{0}',
+    'git push origin master~2',
+    'git push origin HEAD~1:master',
+    'git push origin x:master~0',
+    'git push origin refs/heads/master~0',
+  ])('denies %s (BEP-117)', async (command) => {
+    expect(await decide(command)).toBe('deny');
+  });
+  it.each([
+    'git push origin feature/x && git push origin feature/y',
+    'git push origin feature/x~0',
+    'git push --repo=origin feature/x',
+    'git push --push-option=x origin feature/x',
+  ])('allows %s (BEP-117)', async (command) => {
+    expect(await decide(command)).toBe('allow');
+  });
+  it('raises one push.requested per push', () => {
+    const evs = pushEvents(pre('git push origin a; cd sub && git push origin b'));
+    expect(evs.map((e) => e.data.refs)).toEqual([['origin', 'a'], ['origin', 'b']]);
+    expect(evs[1].data.repoDir).toBe(resolve(CWD, 'sub'));
+  });
   it('treats @ like HEAD', async () => {
     expect(await decide('git push origin @', { git: git('master') })).toBe('deny');
     expect(await decide('git push origin @', { git: git('feature/x') })).toBe('allow');
