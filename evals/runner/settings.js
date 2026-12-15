@@ -23,7 +23,9 @@ const fwd = (p) => p.replace(/\\/g, '/');
  * `env` block, which is how the hook entry scripts take config. Both are made absolute here.
  * @param {string} repoRoot The framework checkout.
  * @param {{packs?: string[], config?: string}} [extra]
- * @returns {{env?: Record<string, string>, hooks: Record<string, unknown[]>}}
+ * `permissions.allow` lists Bash and PowerShell so headless mode does not refuse the calls before a hook sees them: only
+ * the hooks decide. That lets the model run shell commands in the throwaway fixture dir.
+ * @returns {{env?: Record<string, string>, permissions: {allow: string[]}, hooks: Record<string, unknown[]>}}
  */
 export function buildSettings(repoRoot, extra = {}) {
   const packs = [join(repoRoot, 'practices'), ...(extra.packs ?? []).map((p) => resolve(p))];
@@ -36,5 +38,6 @@ export function buildSettings(repoRoot, extra = {}) {
     const matcher = /** @type {Record<string, string>} */ (MATCHERS)[event];
     hooks[event] = [matcher ? { matcher, ...entry } : entry];
   }
-  return extra.config ? { env: { BEP_CONFIG: fwd(resolve(extra.config)) }, hooks } : { hooks };
+  const permissions = { allow: ['Bash', 'PowerShell'] };
+  return extra.config ? { env: { BEP_CONFIG: fwd(resolve(extra.config)) }, permissions, hooks } : { permissions, hooks };
 }

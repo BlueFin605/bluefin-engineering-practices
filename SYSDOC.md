@@ -102,7 +102,7 @@ One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision` (`
 
 ## Evals
 
-`evals/` holds end-to-end cases (`evals/<case>.md`: title, `**Targets:**`, Fixture, Prompt, Expected behaviour, Fails if) and fixture repos (`evals/fixtures/`). `evals/runner/` (`case.js` parser, `workdir.js` guard that refuses a work dir inside the repo, `settings.js` hook registration, `run.js` builds the fixture and runs `claude -p`, `summarise.js` prints a transcript for hand grading) has no dependencies beyond Node. Run with `npm run eval -- <case|all>`; costs money, so never in `npm test` or CI. Details in [evals/README.md](evals/README.md).
+`evals/` holds end-to-end cases (`evals/<case>.md`: title, `**Targets:**`, optional `**Config:**`, Fixture, Prompt, Expected behaviour, Fails if) and fixture repos (`evals/fixtures/`). `evals/runner/` (`case.js` parser, `workdir.js` guard that refuses a work dir inside the repo, the cases' git repo, or under a `.git` or `CLAUDE.md`, `settings.js` hook registration, `run.js` builds the fixture and runs `claude -p`, `summarise.js` prints a transcript for hand grading) has no dependencies beyond Node. Run with `npm run eval -- <case|all>`; costs money, so never in `npm test` or CI. Details in [evals/README.md](evals/README.md).
 
 ## Operational notes
 

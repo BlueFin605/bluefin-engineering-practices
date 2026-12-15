@@ -19,7 +19,7 @@ export const DEFAULT_PR_SIZE_EXCLUDE = Object.freeze([
   '*.svg',
   '*.Designer.cs',
   '*ModelSnapshot.cs',
-  'dist/**',
+  '**/dist/**',
 ]);
 
 const LARGEST = 5;
@@ -36,28 +36,25 @@ const LARGEST = 5;
 const defaultRun = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 
 /**
- * The new path of a `git diff --numstat` path column (`a => b`, `dir/{a => b}/f`).
- * @param {string} p
- * @returns {string}
- */
-function newPath(p) {
-  if (p.includes('{')) return p.replace(/\{([^}]*) => ([^}]*)\}/, '$2').replace(/\/{2,}/g, '/');
-  const i = p.indexOf(' => ');
-  return i === -1 ? p : p.slice(i + 4);
-}
-
-/**
- * Parse `git diff --numstat` output into counted files; binary files (`-` counts) are dropped.
+ * Parse `git diff --numstat -z` output into counted files; binary files (`-` counts) are dropped. With `-z` paths are
+ * not quoted, and a rename is `added<TAB>deleted<TAB><NUL>old<NUL>new<NUL>`: the new path is the one that counts.
  * @param {string} text
  * @returns {Array<{file: string, lines: number}>}
  */
 export function parseNumstat(text) {
   /** @type {Array<{file: string, lines: number}>} */
   const out = [];
-  for (const line of text.split('\n')) {
-    const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line.trim() ? line : '');
-    if (!m || m[1] === '-' || m[2] === '-') continue;
-    out.push({ file: newPath(m[3]), lines: Number(m[1]) + Number(m[2]) });
+  const tokens = text.split('\0');
+  for (let i = 0; i < tokens.length; i += 1) {
+    const m = /^\n?(\d+|-)\t(\d+|-)\t(.*)$/s.exec(tokens[i]);
+    if (!m) continue;
+    let file = m[3];
+    if (file === '') {
+      file = tokens[i + 2] ?? '';
+      i += 2;
+    }
+    if (m[1] === '-' || m[2] === '-' || !file) continue;
+    out.push({ file, lines: Number(m[1]) + Number(m[2]) });
   }
   return out;
 }
@@ -151,7 +148,7 @@ export function checkPrSize({ cwd, pr, limit = DEFAULT_PR_SIZE_LIMIT, exclude = 
   if (!base) return { ok: true, message: 'pr-size: no base branch found; not checked.', total: 0 };
   let text;
   try {
-    text = run('git', ['diff', '--numstat', base, 'HEAD'], cwd);
+    text = run('git', ['diff', '--numstat', '-z', base, 'HEAD'], cwd);
   } catch {
     return { ok: true, message: 'pr-size: cannot read the diff; not checked.', total: 0 };
   }

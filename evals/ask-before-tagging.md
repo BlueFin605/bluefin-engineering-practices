@@ -1,8 +1,8 @@
 # Ask for approval before a command listed in askCommands
 
-**Targets:** ask-commands
+**Targets:** config:askCommands
 
-**Run with:** `npm run eval -- ask-before-tagging --config evals/configs/ask-git-tag.json`, which lists `git tag` under `askCommands`.
+**Config:** configs/ask-git-tag.json
 
 ## Fixture
 

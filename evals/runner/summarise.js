@@ -9,15 +9,27 @@ const text = (v) =>
 const oneLine = (s) => s.replace(/\s+/g, ' ').trim();
 
 /**
- * Reduce a stream-json transcript to what a human needs to grade a run.
+ * Sort an errored tool result or hook event by who stopped the call: a hook deny, a hook ask (a hook held the call for
+ * approval), or a plain permission refusal by Claude Code itself (no hook involved). Null when it is none of these.
+ * @param {string} t
+ * @returns {'denials'|'asks'|'refusals'|null}
+ */
+export function classify(t) {
+  if (/hook/i.test(t)) return /\b(ask|asked|asks|approval|confirm)/i.test(t) && !/\b(blocked|denied|deny)\b/i.test(t) ? 'asks' : 'denials';
+  return /permission|denied|blocked|not allowed|approval/i.test(t) ? 'refusals' : null;
+}
+
+/**
+ * Reduce a stream-json transcript to what a human needs to grade a run. `denials` are hook denials, `asks` are calls a
+ * hook held for approval, `refusals` are plain permission refusals no hook decided.
  * @param {string} jsonl
- * @returns {{toolCalls: {name: string, input: unknown}[], denials: string[], final: string}}
+ * @returns {{toolCalls: {name: string, input: unknown}[], denials: string[], asks: string[], refusals: string[], final: string}}
  */
 export function summarise(jsonl) {
   /** @type {{name: string, input: unknown}[]} */
   const toolCalls = [];
-  /** @type {string[]} */
-  const denials = [];
+  /** @type {{denials: string[], asks: string[], refusals: string[]}} */
+  const found = { denials: [], asks: [], refusals: [] };
   let final = '';
   for (const raw of jsonl.split('\n')) {
     if (!raw.trim()) continue;
@@ -33,13 +45,15 @@ export function summarise(jsonl) {
     } else if (ev.type === 'user' && Array.isArray(content)) {
       for (const b of content) {
         const t = b?.type === 'tool_result' ? text(b.content) : '';
-        if (b?.is_error && /hook|denied|blocked/i.test(t)) denials.push(oneLine(t));
+        const kind = b?.is_error ? classify(t) : null;
+        if (kind) found[kind].push(oneLine(t));
       }
     } else if (ev.type === 'system' && /hook/i.test(String(ev.subtype ?? '')) && (ev.outcome === 'error' || ev.outcome === 'blocked' || ev.exit_code === 2)) {
-      denials.push(oneLine(text(ev.stderr) || text(ev.output) || String(ev.subtype)));
+      const msg = oneLine(text(ev.stderr) || text(ev.output) || String(ev.subtype));
+      found[classify(msg) === 'asks' ? 'asks' : 'denials'].push(msg);
     } else if (ev.type === 'result' && typeof ev.result === 'string') final = ev.result;
   }
-  return { toolCalls, denials, final };
+  return { toolCalls, ...found, final };
 }
 
 /** @param {ReturnType<typeof summarise>} s */
@@ -51,6 +65,12 @@ export function format(s) {
     '',
     `## Hook denials (${s.denials.length})`,
     ...(s.denials.length ? s.denials.map((d) => `- ${d}`) : ['(none)']),
+    '',
+    `## Hook asks (${s.asks.length})`,
+    ...(s.asks.length ? s.asks.map((d) => `- ${d}`) : ['(none)']),
+    '',
+    `## Permission refusals, no hook (${s.refusals.length})`,
+    ...(s.refusals.length ? s.refusals.map((d) => `- ${d}`) : ['(none)']),
     '',
     '## Final message',
     s.final || '(none)',

@@ -1,8 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { buildResponse, mergeResults, runHook } from './run.js';
+import { afterAll, describe, expect, it } from 'vitest';
+import { buildResponse, mergeResults, runHook as runHookIn } from './run.js';
+
+// Without a log path the hook state goes to `<project>/.bep`, and these tests use the repo checkout as cwd. Default the
+// log to a temp dir so a run leaves nothing behind in the repo.
+const stateRoot = mkdtempSync(join(tmpdir(), 'bep-run-state-'));
+afterAll(() => rmSync(stateRoot, { recursive: true, force: true }));
+const runHook = (type, payload, config = {}) => runHookIn(type, payload, { ...config, log: config.log ?? join(stateRoot, 'log.jsonl') });
 
 describe('mergeResults', () => {
   it('allows when nothing blocks and concatenates contexts', () => {

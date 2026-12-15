@@ -2,10 +2,11 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { loadCase } from './case.js';
+import { assertCaseName, loadCase, resolveCaseConfig, unknownTargets } from './case.js';
 import { buildSettings } from './settings.js';
 import { resolveWorkdir } from './workdir.js';
 import { resolveClaudeBin } from '../../core/reviewer.js';
+import { loadPieces } from '../../core/loader/index.js';
 
 const EVALS = join(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = join(EVALS, '..');
@@ -42,6 +43,7 @@ function git(cwd, args) {
  * @returns {string} The repo directory.
  */
 export function buildFixture(fixture, caseName, workdir, opts = {}) {
+  assertCaseName(caseName);
   const casesDir = opts.evalsDir ?? EVALS;
   const src = join(casesDir, 'fixtures', fixture);
   if (!existsSync(src)) throw new Error(`fixture "${fixture}" not found in ${join(casesDir, 'fixtures')}`);
@@ -105,21 +107,25 @@ export function main(argv, env = process.env) {
     return 2;
   }
   try {
-    const workdir = resolveWorkdir(env, REPO);
-    const names = target === 'all' ? listCases(evalsDir) : [target];
+    const workdir = resolveWorkdir(env, REPO, evalsDir);
+    const names = (target === 'all' ? listCases(evalsDir) : [target]).map(assertCaseName);
+    const pieceIds = loadPieces([join(REPO, 'practices'), ...packs], { onWarning: () => {} }).map((p) => p.id);
     const cases = names.map((n) => {
       const file = join(evalsDir, `${n}.md`);
       if (!existsSync(file)) throw new Error(`no such case: ${n}`);
-      return loadCase(file, n);
+      const c = loadCase(file, n);
+      const bad = unknownTargets(c.targets, pieceIds);
+      if (bad.length > 0) throw new Error(`eval case "${n}" targets ${bad.join(', ')}, which is not a loaded piece id (use config:<key> for a config-only rule)`);
+      return { ...c, config: resolveCaseConfig(evalsDir, c.config, config) };
     });
     for (const c of cases) {
       const args = claudeArgs(c.prompt, env);
       const transcript = join(workdir, `${c.name}.transcript.jsonl`);
       if (dry) {
-        console.log(`[${c.name}] fixture ${c.fixture} in ${join(workdir, c.name)}\n  cases ${evalsDir}\n  packs ${[join(REPO, 'practices'), ...packs].join(', ')}\n  config ${config ?? '(none)'}\n  claude ${args.map((a) => JSON.stringify(a)).join(' ')}\n  transcript ${transcript}`);
+        console.log(`[${c.name}] fixture ${c.fixture} in ${join(workdir, c.name)}\n  cases ${evalsDir}\n  packs ${[join(REPO, 'practices'), ...packs].join(', ')}\n  config ${c.config ?? '(none)'}\n  claude ${args.map((a) => JSON.stringify(a)).join(' ')}\n  transcript ${transcript}`);
         continue;
       }
-      const cwd = buildFixture(c.fixture, c.name, workdir, { evalsDir, packs, config });
+      const cwd = buildFixture(c.fixture, c.name, workdir, { evalsDir, packs, config: c.config });
       console.log(`[${c.name}] running in ${cwd}`);
       const r = spawnSync(resolveClaudeBin(env), args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
       if (r.error) throw r.error;

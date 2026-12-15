@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -40,12 +41,12 @@ beforeEach(() => {
 afterEach(() => rmSync(repo, { recursive: true, force: true }));
 
 describe('parseNumstat', () => {
-  it('sums added and deleted lines, drops binary files and resolves renames', () => {
-    const text = '3\t2\tsrc/a.js\n-\t-\timg.png\n0\t4\tdir/{old => new}/b.js\n1\t1\told.js => new.js\n';
+  it('sums added and deleted lines, drops binary files and resolves renames (-z format)', () => {
+    const text = '3\t2\tsrc/a.js\0-\t-\timg.png\0' + '1\t1\t\0old.js\0new.js\0' + '0\t4\tsrc/\u00e9.js\0';
     expect(parseNumstat(text)).toEqual([
       { file: 'src/a.js', lines: 5 },
-      { file: 'dir/new/b.js', lines: 4 },
       { file: 'new.js', lines: 2 },
+      { file: 'src/\u00e9.js', lines: 4 },
     ]);
   });
 });
@@ -91,12 +92,13 @@ describe('checkPrSize', () => {
     write('logo.svg', lines(900));
     write('Foo.Designer.cs', lines(900));
     write('dist/out.js', lines(900));
+    write('packages/app/dist/out.js', lines(900));
     writeFileSync(join(repo, 'blob.bin'), Buffer.from([0, 1, 2, 0, 255, 0, 3]));
     write('src/real.js', lines(10));
     commit('mixed');
     const r = checkPrSize({ cwd: repo, pr: '1', limit: 100, run: fakeRun() });
     expect(r).toMatchObject({ ok: true, total: 10 });
-    expect(DEFAULT_PR_SIZE_EXCLUDE).toContain('dist/**');
+    expect(DEFAULT_PR_SIZE_EXCLUDE).toContain('**/dist/**');
   });
 
   it('honours configured exclude globs in place of the defaults (the lock file now counts)', () => {
@@ -138,5 +140,48 @@ describe('checkPrSize', () => {
     const r = checkPrSize({ cwd: repo, pr: '1', limit: 100, run: fakeRun({ ghFails: true }) });
     expect(r).toMatchObject({ ok: true, total: 0 });
     expect(r.message).toContain('no base branch');
+  });
+  it('names a non-ASCII path unquoted', () => {
+    write('src/\u00e9t\u00e9.js', lines(30));
+    commit('accents');
+    const r = checkPrSize({ cwd: repo, pr: '1', limit: 5, run: fakeRun() });
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('src/\u00e9t\u00e9.js');
+  });
+});
+
+describe('pr-size.js as a command', () => {
+  const script = fileURLToPath(new URL('./pr-size.js', import.meta.url));
+  const run = (env = {}) => spawnSync(process.execPath, [script], { cwd: repo, encoding: 'utf8', env: { ...process.env, BEP_PR: '', ...env } });
+  // The remote's default branch is the base when there is no PR number.
+  const pointOriginAtMain = () => {
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  };
+
+  it('exits 1 and prints the failure for an over-limit change', () => {
+    pointOriginAtMain();
+    write('big.js', lines(60));
+    commit('big');
+    const r = run({ BEP_PR_SIZE_LIMIT: '50' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('over the limit of 50');
+  });
+
+  it('exits 0 within the limit', () => {
+    pointOriginAtMain();
+    write('small.js', lines(5));
+    commit('small');
+    const r = run({ BEP_PR_SIZE_LIMIT: '50' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('within the limit');
+  });
+
+  it('exits 0 with "not checked" when no base is found', () => {
+    write('big.js', lines(60));
+    commit('big');
+    const r = run({ BEP_PR_SIZE_LIMIT: '50' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('not checked');
   });
 });

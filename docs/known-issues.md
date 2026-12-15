@@ -74,9 +74,9 @@ Each entry: id, what is not caught, impact, workaround or planned fix.
 
 ### KI-11: A configured `prSize.exclude` replaces the default list
 
-- **Not caught:** `prSizeSettings` uses the configured list instead of the default, so setting `prSize.exclude` drops the default exclusions (lock files, snapshots, SVGs, generated files, `dist/**`, binaries).
+- **Not caught:** `prSizeSettings` uses the configured list instead of the default, so setting `prSize.exclude` drops the default exclusions (lock files, snapshots, SVGs, generated files, `**/dist/**`, binaries).
 - **Impact:** those files count toward the limit unless you list them again.
-- **Workaround:** copy the defaults (`DEFAULT_PR_SIZE_EXCLUDE` in `core/hooks/config.js`) into your list. Planned fix: add to the defaults instead of replacing them.
+- **Workaround:** copy the defaults (`DEFAULT_PR_SIZE_EXCLUDE` in `core/gates/pr-size.js`) into your list. Planned fix: add to the defaults instead of replacing them.
 
 ## Registration
 
@@ -92,10 +92,18 @@ Each entry: id, what is not caught, impact, workaround or planned fix.
 
 - **Not caught:** `evals/runner/summarise.js` picks hook denials out of the stream-json transcript by matching an errored tool result containing "hook", "denied" or "blocked", or a `system` event with a hook subtype and an error or blocked outcome (or exit code 2). That shape has not been checked against a real transcript.
 - **Impact:** a denial can be missing from, or wrongly added to, the summary a human grades from.
-- **Workaround:** read the tool calls and final message in the summary, or the raw transcript. Fix: confirm the shape against a real run and add a test.
+- **Workaround:** read the tool calls and final message in the summary, or the raw transcript. The summary now also separates hook asks and plain permission refusals, by the same kind of text match. Fix: confirm the shapes against a real run and add a test.
 
 ### KI-14: askCommands and humanOnlyCommands match spellings, not meaning
 
 - **Not caught:** a command reached another way than the normal forms handled: `npx` or `npm exec` runners other than those two (`pnpm dlx`, `yarn dlx`), a script run through a wrapper script or an alias, `aws` or `cdk` options this guard does not know take a value (an unknown option's value is read as a command word), a `.ps1` run by `-Command` with dot-sourcing, and `eval` text that builds a prefix from parts (`"c"+"dk deploy"`).
 - **Impact:** a deploy command can run without the ask or the deny.
 - **Workaround:** list the wrapper or script name as its own prefix. Hidden `eval` text that contains a prefix asks; it is not parsed.
+
+## Gates
+
+### KI-15: pr-size passes silently when it cannot find a base
+
+- **Not caught:** with no PR number and no `origin/HEAD` (a clone without a remote default branch, or a fresh repo), `pr-size.js` prints "no base branch found; not checked." and exits 0. The same happens when `git diff` fails. When a PR number is known, the base is the PR's own base branch; when it is not, the base is the remote's default branch, so a stacked PR (one opened against another feature branch) is counted against the default branch and shows the whole stack's size.
+- **Impact:** an oversize change passes unchecked, or a stacked PR is judged on more than its own lines.
+- **Workaround:** set the PR number (`BEP_PR`) so the real base is used; run `git remote set-head origin -a` to set `origin/HEAD`. Planned fix: fail, or warn loudly, when no base is found.

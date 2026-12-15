@@ -129,7 +129,7 @@ Options go on the command line, or in a JSON file named by the `BEP_CONFIG` envi
 | | `reviewTimeoutMs` | Timeout for one review. Default 100000. |
 | | `deadlineMs` | Total time one hook run may spend. Default 270000. |
 | | `prDiffLimit` | Characters of PR diff sent to the reviewer. Default 200000. |
-| | `prSize` | Settings for the pr-size check on `pr.changed`, an object: `limit` (most added + deleted lines, default 400), `exclude` (globs for files that do not count, replacing the defaults: lock files, `*.snap`, `*.svg`, `*.Designer.cs`, `*ModelSnapshot.cs`, `dist/**`; binary files never count) and `exceptionLabel` (PR label that allows an oversize PR, default `size-exception`). A bad value is ignored with a warning. |
+| | `prSize` | Settings for the pr-size check on `pr.changed`, an object: `limit` (most added + deleted lines, default 400), `exclude` (globs for files that do not count, replacing the defaults: lock files, `*.snap`, `*.svg`, `*.Designer.cs`, `*ModelSnapshot.cs`, `**/dist/**`; binary files never count) and `exceptionLabel` (PR label that allows an oversize PR, default `size-exception`). A bad value is ignored with a warning. |
 
 A `statuses`, `protectedBranches` or `humanOnlyCommands` value of the wrong type is ignored, its default applies, and a warning is shown once via `systemMessage`.
 
