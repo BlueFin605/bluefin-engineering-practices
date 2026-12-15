@@ -61,6 +61,7 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed (tests inject it; defaults to execFileSync).
  * @property {(ms: number) => void} [sleep] Blocking pause between `gh` retries (tests inject a no-op).
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer (default 200000).
+ * @property {import('./config.js').PrSizeConfig} [prSize] pr-size check settings (limit, exclude, exceptionLabel).
  * @property {string} [humanOwner] How plan tickets name the human owner (default "human owner").
  * @property {string} [humanLabel] Jira label for human-owned tasks (default "human").
  * @property {string} [trailerKey] Commit trailer key that names the ticket (default `Kanban`).

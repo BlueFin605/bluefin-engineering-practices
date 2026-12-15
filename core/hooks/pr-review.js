@@ -7,6 +7,7 @@ import { runChecks } from '../gates/index.js';
 import { renderContext, selectPieces } from '../loader/index.js';
 import { reviewWithConfirmation, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
+import { prSizeSettings } from './config.js';
 import { defaultExec } from './core-adapter.js';
 import { logFindings, repoFromSlug, repoOf } from '../log.js';
 import { defaultGit, runDod } from './dod.js';
@@ -29,6 +30,16 @@ const SEVERITIES = ['must-fix', 'should-fix', 'note'];
 const COMMENT_TIMEOUT_MS = 60_000;
 /** `gh repo view` is one small read; it is not retried (failure just means visibility unknown). */
 const REPO_TIMEOUT_MS = 10_000;
+
+/**
+ * Environment the pr-size check reads: the PR number and the configured settings.
+ * @param {import('./handlers.js').HandlerContext} ctx @param {number|string} pr
+ * @returns {Record<string, string>}
+ */
+function prSizeEnv(ctx, pr) {
+  const s = prSizeSettings(ctx);
+  return { BEP_PR: String(pr), BEP_PR_SIZE_LIMIT: String(s.limit), BEP_PR_SIZE_EXCLUDE: JSON.stringify(s.exclude), BEP_PR_SIZE_LABEL: s.exceptionLabel };
+}
 
 /**
  * @typedef {import('./handlers.js').HandlerContext} HandlerContext
@@ -217,7 +228,7 @@ async function reviewPr(ctx, seen) {
   if (checked.length > 0) {
     try {
       const root = resolve((ctx.git ?? defaultGit)(['rev-parse', '--show-toplevel'], repoDir).trim());
-      const gate = await runChecks(checked, files, { root, timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline });
+      const gate = await runChecks(checked, files, { root, timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline, env: prSizeEnv(ctx, pr) });
       for (const r of gate.results) checks.push({ name: r.pieceId, command: r.command, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut });
       if (gate.skipped.length > 0) {
         const why = `${label} checks not run before the hook deadline: ${gate.skipped.map((s) => s.pieceId).join(', ')}`;

@@ -133,8 +133,8 @@ describe('shipped definition-of-done selection', () => {
     expect(withCheck('task.closing').sort()).toEqual(['lint:npm run lint', 'typecheck:npm run typecheck']);
   });
 
-  it('pr.changed selects unit-tests', () => {
-    expect(withCheck('pr.changed')).toEqual(['unit-tests:npm test']);
+  it('pr.changed selects pr-size and unit-tests', () => {
+    expect(withCheck('pr.changed')).toEqual(['pr-size:node {core}/gates/pr-size.js', 'unit-tests:npm test']);
   });
 });
 

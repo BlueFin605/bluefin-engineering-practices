@@ -217,3 +217,14 @@ describe('runChecks', () => {
     expect(r.results[0].output).toContain('line1\n');
   });
 });
+
+describe('check environment and {core}', () => {
+  it('passes opts.env to the check and expands {core} to the framework core directory', async () => {
+    const p = piece({ check: 'node -e "process.exit(process.env.BEP_X === \'1\' ? 0 : 1)"' });
+    expect((await runChecks([p], ['a.js'], { root, env: { BEP_X: '1' } })).decision).toBe('allow');
+    expect((await runChecks([p], ['a.js'], { root })).decision).toBe('block');
+    const q = piece({ check: 'node {core}/gates/pr-size.js' });
+    // Outside a git repo with no PR there is no base branch, so the check passes.
+    expect((await runChecks([q], ['a.js'], { root })).decision).toBe('allow');
+  });
+});

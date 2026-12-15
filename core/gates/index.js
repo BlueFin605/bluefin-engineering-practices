@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { matchFiles } from '../loader/index.js';
 
 /**
@@ -31,6 +32,7 @@ import { matchFiles } from '../loader/index.js';
  * @typedef {object} RunOptions
  * @property {string} root Repo root that relative changed files are relative to.
  * @property {number} [timeoutMs] Per-check timeout; default 120000.
+ * @property {Record<string, string>} [env] Extra environment variables for every check, added to the hook's own.
  * @property {number} [deadline] Absolute `Date.now()` time by which all checks must finish. A check is not
  *   started with less than 5s left, and its timeout is cut to the time left; a check cut short by the
  *   deadline is reported in `skipped`, not as a failure.
@@ -39,6 +41,21 @@ import { matchFiles } from '../loader/index.js';
 const DEFAULT_TIMEOUT_MS = 120000;
 const MIN_CHECK_MS = 5000;
 const TAIL_LINES = 60;
+/** Directory of the framework's `core/`, substituted for `{core}` in a piece's `check`. */
+const CORE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..').replace(/\\/g, '/');
+
+/**
+ * Replace `{core}` in a check with the framework's core directory, so a piece can run a script that
+ * ships with the framework (`node {core}/gates/pr-size.js`). The word is quoted when the path has spaces.
+ * @param {string} command
+ * @returns {string}
+ */
+export function expandCheck(command) {
+  return command.replace(/(\S*)\{core\}(\S*)/g, (_m, pre, post) => {
+    const word = `${pre}${CORE_DIR}${post}`;
+    return /\s/.test(CORE_DIR) ? `"${word}"` : word;
+  });
+}
 
 /**
  * @param {string} dir
@@ -140,16 +157,18 @@ function killTree(child) {
  * @param {string} command
  * @param {string} dir
  * @param {number} timeoutMs
+ * @param {Record<string, string>} [env]
  * @returns {Promise<CheckResult>}
  */
-function runCommand(pieceId, command, dir, timeoutMs) {
+function runCommand(pieceId, command, dir, timeoutMs, env) {
   return new Promise((resolvePromise) => {
     const started = Date.now();
     let output = '';
     let timedOut = false;
     let settled = false;
-    const child = spawn(command, {
+    const child = spawn(expandCheck(command), {
       cwd: dir,
+      env: env ? { ...process.env, ...env } : process.env,
       shell: true,
       detached: process.platform !== 'win32',
       windowsHide: true,
@@ -220,7 +239,7 @@ export async function runChecks(pieces, changedFiles, opts) {
       continue;
     }
     const capped = left < timeoutMs;
-    const r = await runCommand(job.pieceId, job.command, job.dir, capped ? left : timeoutMs);
+    const r = await runCommand(job.pieceId, job.command, job.dir, capped ? left : timeoutMs, opts.env);
     if (r.timedOut && capped) skipped.push(job);
     else results.push(r);
   }

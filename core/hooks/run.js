@@ -34,6 +34,7 @@ import { rmSync } from 'node:fs';
  * @property {(ms: number) => void} [sleep] Blocking pause between `gh` retries (tests inject a no-op; defaults to a real sleep).
  * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed detection and review (tests; defaults to execFileSync).
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer.
+ * @property {import('./config.js').PrSizeConfig} [prSize] pr-size check settings (limit, exclude, exceptionLabel).
  * @property {string} [humanOwner] How plan tickets name the human owner.
  * @property {string} [humanLabel] Jira label for human-owned tasks.
  * @property {string} [trailerKey] Commit trailer key that names the ticket (default `Kanban`).
@@ -283,7 +284,7 @@ export async function runHook(hookType, payload, config = {}) {
     let result;
     const handler = handlers[event];
     try {
-      result = await (handler ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands });
+      result = await (handler ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, prSize: config.prSize, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
