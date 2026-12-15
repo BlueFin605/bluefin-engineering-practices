@@ -180,7 +180,17 @@ async function reviewPr(ctx, seen) {
   } catch (err) {
     diffError = msg(err);
   }
-  const hash = createHash('sha256').update(fullDiff ?? files.join('\n')).digest('hex');
+  // The PR description is part of what the reviewer reads (checklist item 9). Fails open: unreadable means not reviewed.
+  /** @type {string|undefined} */
+  let prBody;
+  try {
+    const j = JSON.parse(ghRead(['pr', 'view', String(pr), '--json', 'body']));
+    if (typeof j?.body === 'string') prBody = j.body;
+  } catch {
+    prBody = undefined;
+  }
+  // A description edit changes the hash, so it is re-reviewed.
+  const hash = createHash('sha256').update(fullDiff ?? files.join('\n')).update(prBody === undefined ? '' : `\0${prBody}`).digest('hex');
 
   const reviews = loadState(ctx);
   const prior = reviews[key] ?? {};
@@ -323,7 +333,10 @@ async function reviewPr(ctx, seen) {
   const textual = pieces.filter((p) => !p.check && p.body);
   if (textual.length > 0) checklist += `\n\n# Additional checklist items\n\n${renderContext(textual)}`;
   const result = await reviewWithConfirmation(
-    { kind: 'pull-request', repo: repoInfo(gh, seen), checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
+    { kind: 'pull-request', repo: repoInfo(gh, seen), checklist, artifacts: [
+      ...(prBody === undefined ? [] : [{ name: `${label} description`, text: prBody.trim() || '(empty)' }]),
+      { name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff },
+    ] },
     {
       ...(ctx.review && { review: ctx.review }),
       timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000),

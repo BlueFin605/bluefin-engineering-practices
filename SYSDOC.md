@@ -85,6 +85,8 @@ Loop guards: consecutive identical blocks are counted per concern (Definition of
 
 Blocking policy (`reviewWithConfirmation`, used by both plan and PR review): gate on the verdict and the must-fix checklist items only, never on finding counts or `item` text. A failure whose must-fix findings cover exactly one distinct `itemId` (a null `itemId` counts as its own item) is re-run once: it blocks only if the re-run also has a must-fix; a passing re-run allows with a note, and a re-run that errors keeps the original failure. Passes and failures on two or more items are not re-run. The event-log check carries `confirmation: {ran, verdict, firstRunItemIds, note}` when that path was taken.
 
+The PR reviewer also reads the PR description (`gh pr view --json body`) as a separate artifact; checklist item 9 flags a description with no **How to review** section or no statement of what ran only locally. The `pr-description` piece (`push.requested`) tells the agent what to write.
+
 ## Work scope
 
 `work.scoped` (raised by the AI-DLC adapter after an intent create or repo-set change) runs `core/hooks/work-scope.js`: submodule names come from `.gitmodules` at runtime, and a description naming one that is not among the intent's repos injects an advisory `additionalContext` to confirm the repo with the human. It never blocks. See `core/events.md`.

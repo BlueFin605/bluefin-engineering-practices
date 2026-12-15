@@ -10,3 +10,4 @@ Apply each item to the pull request diff. Report only problems the diff shows. S
 6. scope: The diff does one coherent thing; unrelated changes are a note.
 7. docs: Behaviour that users or maintainers rely on is reflected in the docs or comments where the project keeps them. A gap is a should-fix.
 8. suppressions: The diff adds no lint or type suppressions (`eslint-disable`, `@ts-ignore`, `@ts-expect-error`, or similar) to get a check green. Any such addition is a must-fix unless it carries a specific justification.
+9. pr-description: The `PR description` artifact, when present, has a **How to review** section (where to start reading, what is risky or new, what is mechanical: generated, moved or renamed) and says which checks ran in CI and which ran only locally. A description missing either is a should-fix. A description that is empty is a should-fix. When no description artifact is given, skip this item.

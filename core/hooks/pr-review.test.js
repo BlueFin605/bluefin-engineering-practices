@@ -33,7 +33,7 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 /** gh mock. Records calls and the comment bodies; options make parts fail. */
-function mockGh({ files = FILES, diff = DIFF, failComment = false, failDiff = false, repoView = undefined } = {}) {
+function mockGh({ files = FILES, diff = DIFF, failComment = false, failDiff = false, repoView = undefined, body = undefined } = {}) {
   const calls = [];
   const comments = [];
   const exec = (file, args, opts) => {
@@ -41,6 +41,10 @@ function mockGh({ files = FILES, diff = DIFF, failComment = false, failDiff = fa
     if (args[0] === 'repo' && args[1] === 'view') {
       if (repoView === undefined) throw new Error('gh repo view unavailable');
       return typeof repoView === 'string' ? repoView : JSON.stringify(repoView);
+    }
+    if (args[0] === 'pr' && args[1] === 'view') {
+      if (body === undefined) throw new Error('gh pr view unavailable');
+      return JSON.stringify({ body });
     }
     if (args[1] === 'diff' && args.includes('--name-only')) return files.join('\n') + '\n';
     if (args[1] === 'diff') {
@@ -177,6 +181,25 @@ describe('pr.changed handler', () => {
     expect(rv.seen.input.checklist).toContain('## Practice: naming');
     expect(rv.seen.input.checklist).toContain('Use kebab-case file names.');
     expect(rv.seen.input.checklist).not.toContain('Unrelated.');
+  });
+
+  it('passes the PR description to the reviewer as its own artifact, before the diff', async () => {
+    const rv = reviewer(PASS);
+    await prChanged(mockGh({ body: '## How to review\nStart at a.js' }), rv);
+    const names = rv.seen.input.artifacts.map((a) => a.name);
+    expect(names).toEqual(['PR #42 description', 'PR #42 diff']);
+    expect(rv.seen.input.artifacts[0].text).toContain('How to review');
+    expect(rv.seen.input.checklist).toContain('pr-description');
+  });
+
+  it('marks an empty description, and reviews the diff alone when the description cannot be read', async () => {
+    const empty = reviewer(PASS);
+    await prChanged(mockGh({ body: '  ' }), empty);
+    expect(empty.seen.input.artifacts[0].text).toBe('(empty)');
+    const none = reviewer(PASS);
+    const r = await prChanged(mockGh({ diff: `${DIFF}+// nobody\n` }), none);
+    expect(r.decision).toBe('allow');
+    expect(none.seen.input.artifacts.map((a) => a.name)).toEqual(['PR #42 diff']);
   });
 
   it('passes the repo name and visibility from gh repo view to the reviewer', async () => {
