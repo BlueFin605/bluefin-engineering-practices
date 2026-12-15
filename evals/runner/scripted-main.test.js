@@ -42,7 +42,7 @@ mkdirSync(join(cases, 'fixtures'));
 cpSync(fileURLToPath(new URL('../fixtures/plain-repo', import.meta.url)), join(cases, 'fixtures', 'plain-repo'), { recursive: true });
 writeFileSync(join(cases, 'good.md'), caseText('allow'));
 writeFileSync(join(cases, 'wrong.md'), caseText('deny'));
-writeFileSync(join(cases, 'live.md'), caseText('allow').replace(/## Script[\s\S]*?```\n\n```json[\s\S]*?```\n\n/, '').replace(/## Script\n\n```json[\s\S]*?```\n\n/, '').replace('**Targets:**', '**Live only:** yes\n\n**Targets:**'));
+writeFileSync(join(cases, 'live.md'), caseText('allow').replace(/## Script\n\n```json[\s\S]*?```\n\n/, '').replace('**Targets:**', '**Live only:** yes\n\n**Targets:**'));
 
 // A "claude" that records that it ran; scripted mode must never start it.
 const marker = join(work, 'claude-ran');

@@ -39,7 +39,7 @@ const DEFAULT_CASE_BUDGET = '0.50';
 const DEFAULT_TOTAL_BUDGET = '5';
 
 /** @param {NodeJS.ProcessEnv} env @param {string} key @param {string} fallback */
-function amount(env, key, fallback) {
+function positiveEnvNumber(env, key, fallback) {
   const raw = env[key] || fallback;
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) throw new Error(`${key} must be a positive number, got "${raw}"`);
@@ -48,7 +48,7 @@ function amount(env, key, fallback) {
 
 /** The per-case and total spending caps in USD, from `EVAL_BUDGET_USD` (default 0.50) and `EVAL_TOTAL_BUDGET_USD` (default 5). @param {NodeJS.ProcessEnv} env */
 export function budgets(env) {
-  return { perCase: amount(env, 'EVAL_BUDGET_USD', DEFAULT_CASE_BUDGET), total: amount(env, 'EVAL_TOTAL_BUDGET_USD', DEFAULT_TOTAL_BUDGET) };
+  return { perCase: positiveEnvNumber(env, 'EVAL_BUDGET_USD', DEFAULT_CASE_BUDGET), total: positiveEnvNumber(env, 'EVAL_TOTAL_BUDGET_USD', DEFAULT_TOTAL_BUDGET) };
 }
 
 /** The one line printed before a live run. @param {number} cases @param {{perCase: number, total: number}} b */

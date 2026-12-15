@@ -94,7 +94,7 @@ describe('live budgets', () => {
     spawned.length = 0;
     costs.next = [result(0.4), result(0.4), result(0.4), result(0.4)];
     const r = run(['all', '--live'], { EVAL_BUDGET_USD: '1', EVAL_TOTAL_BUDGET_USD: '2' });
-    // a: 0.4 spent, b: 0.8, c: 1.2 (1.2 + 1 <= 2 is false after b? 0.8 + 1 = 1.8 ok) -> c runs, then 1.2 + 1 > 2 stops d
+    // Total cap 2, per-case cap 1. After a (0.4) and b (0.8 in total) the next case still fits (0.8 + 1 <= 2), so c runs. After c (1.2 in total) 1.2 + 1 > 2, so d is stopped.
     expect(spawned).toHaveLength(3);
     expect(r.code).toBe(1);
     expect(r.errs.join('\n')).toContain('stopping before [d]');
