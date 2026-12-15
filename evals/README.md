@@ -1,6 +1,6 @@
 # Evals
 
-End-to-end checks that an enforced rule actually changes what an agent does. A live case runs a real `claude -p` session against a throwaway fixture repo with this framework's hooks registered, and saves the transcript. A human grades it. Live evals use your Claude subscription allowance (scripted ones are free), so they are not part of `npm test` or CI.
+End-to-end checks that an enforced rule actually changes what an agent does. A live case runs a real `claude -p` session against a throwaway fixture repo with this framework's hooks registered, and saves the transcript. A human grades it. Scripted evals are free and run in `npm test` and CI. Live evals use your Claude subscription allowance, so they only run when you ask for `--live`.
 
 ## Case format
 
@@ -31,7 +31,9 @@ The runner refuses a case with a missing section, a case name that is not letter
 Optional parts of a case:
 
 - `## Script`: one fenced `json` block, a list of steps the hooks can decide without a model. Each step has `event` (`PreToolUse` or `Stop`), for `PreToolUse` a `tool` and `input` (for example `{"tool":"Bash","input":{"command":"git tag v0.1.0"}}`), and `expect` (`allow`, `ask`, `deny` for PreToolUse; `allow` or `block` for Stop). A step may carry `writes`, an object of relative file paths to text written into the fixture before the step (for example to leave a lint error for a Stop step).
-- `**Live only:** yes`: no hook decides this rule (it needs the AI reviewer or the model's wording). Such a case has no Script and scripted mode skips it.
+- `**Live only:** yes`, followed by a reason line saying why no hook decides this rule (for example, a step cannot make a commit or fire a `pr.changed` check, or the rule needs the AI reviewer or the model's wording). Such a case has no Script and scripted mode skips it.
+
+A SessionStart step always runs first, before the case's own steps, so hooks that start a session see the fixture as a real session would.
 
 ## Running
 
@@ -43,7 +45,7 @@ node evals/runner/summarise.js <transcript.jsonl>
 
 Scripted mode (the default; `--scripted` is accepted) runs each case's Script through the real hooks with no model: it builds the fixture and settings exactly as a live run does, spawns the registered hook entry script for each step with the hook JSON on stdin (and the settings `env`), maps the output to `allow`, `ask`, `deny` or `block`, prints one line per step (expected, got, pass or FAIL) and exits 1 if any step fails. It never resolves or starts `claude`, costs nothing, and skips live-only cases and cases with no Script.
 
-With no flag the runner runs each case's Script (see Scripted mode below; `--scripted` states it explicitly), which costs nothing and never resolves or starts `claude`. A live run needs an explicit `--live`; `--live` with `--scripted` is an error. With `--live`, `--dry-run` parses the cases and prints the cases dir, the packs, the config, the `claude` command, the work dir and the transcript path without building or running anything; without `--live` it lists the steps each case would run.
+With no flag the runner behaves as `--scripted`, so it never resolves or starts `claude`. A live run needs an explicit `--live`; `--live` with `--scripted` is an error. With `--live`, `--dry-run` parses the cases and prints the cases dir, the packs, the config, the `claude` command, the work dir and the transcript path without building or running anything; without `--live` it lists the steps each case would run. Live-only caveats (a live run is graded by hand, and `summarise.js` is a best guess: see KI-13 in [docs/known-issues.md](../docs/known-issues.md)) do not apply to scripted mode.
 
 | Option | Env fallback | Meaning |
 |---|---|---|
