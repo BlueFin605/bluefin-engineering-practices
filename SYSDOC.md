@@ -105,7 +105,7 @@ One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision` (`
 
 ## Operational notes
 
-- Fail-open for infrastructure, fail-closed for the reviewer: see README, Failure behavior.
+- Fail-open for infrastructure, fail-closed for the reviewer: see README, Failure behavior. What is not caught, and every fail-open path, is listed in [docs/known-issues.md](docs/known-issues.md), which owns those limits.
 - Hook state is anchored to `CLAUDE_PROJECT_DIR`; delete the state directory to reset caches and loop guards.
 - `npm test` and `npm run lint` run in CI on every push and pull request. `test:jira`, `test:reviewer` and `eval` need live credentials or spend money and are not part of CI.
 - Test fixtures for the AI-DLC adapter are in `test/fixtures/aidlc/`.
