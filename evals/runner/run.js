@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertCaseName, loadCase, resolveCaseConfig, unknownTargets } from './case.js';
 import { buildSettings } from './settings.js';
 import { resolveWorkdir } from './workdir.js';
+import { runScript } from './script.js';
 import { resolveClaudeBin } from '../../core/reviewer.js';
 import { loadPieces } from '../../core/loader/index.js';
 
@@ -67,12 +68,13 @@ export function buildFixture(fixture, caseName, workdir, opts = {}) {
  * @param {string} cwd
  */
 export function parseArgs(argv, env, cwd = process.cwd()) {
-  /** @type {{target?: string, dry: boolean, evalsDir: string, packs: string[], config?: string}} */
-  const out = { dry: false, evalsDir: EVALS, packs: [] };
+  /** @type {{target?: string, dry: boolean, evalsDir: string, packs: string[], config?: string, scripted: boolean}} */
+  const out = { dry: false, scripted: false, evalsDir: EVALS, packs: [] };
   let evalsDir = env.EVAL_CASES_DIR;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dry-run') { out.dry = true; continue; }
+    if (a === '--scripted') { out.scripted = true; continue; }
     const m = /^--(evals-dir|pack|config)(?:=(.*))?$/.exec(a);
     if (m) {
       const value = m[2] ?? argv[(i += 1)];
@@ -88,12 +90,12 @@ export function parseArgs(argv, env, cwd = process.cwd()) {
 }
 
 /**
- * @param {string[]} argv `<case|all> [--dry-run] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]`
+ * @param {string[]} argv `<case|all> [--dry-run] [--scripted] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]`
  * @param {NodeJS.ProcessEnv} env
  * @returns {number}
  */
 export function main(argv, env = process.env) {
-  const usage = 'usage: npm run eval -- <case|all> [--dry-run] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]';
+  const usage = 'usage: npm run eval -- <case|all> [--dry-run] [--scripted] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]';
   let parsed;
   try {
     parsed = parseArgs(argv, env);
@@ -101,11 +103,12 @@ export function main(argv, env = process.env) {
     console.error(`${err instanceof Error ? err.message : String(err)}\n${usage}`);
     return 2;
   }
-  const { dry, target, evalsDir, packs, config } = parsed;
+  const { dry, scripted, target, evalsDir, packs, config } = parsed;
   if (!target) {
     console.error(`${usage}\ncases: ${listCases(evalsDir).join(', ')}`);
     return 2;
   }
+  let failed = 0;
   try {
     const workdir = resolveWorkdir(env, REPO, evalsDir);
     const names = (target === 'all' ? listCases(evalsDir) : [target]).map(assertCaseName);
@@ -119,6 +122,22 @@ export function main(argv, env = process.env) {
       return { ...c, config: resolveCaseConfig(evalsDir, c.config, config) };
     });
     for (const c of cases) {
+      if (scripted) {
+        if (c.liveOnly || !c.script) {
+          console.log(`[${c.name}] skipped: ${c.liveOnly ? 'live only' : 'no Script section'}`);
+          continue;
+        }
+        if (dry) {
+          console.log(`[${c.name}] scripted: ${c.script.length} step(s) against fixture ${c.fixture} in ${join(workdir, c.name)}\n  packs ${[join(REPO, 'practices'), ...packs].join(', ')}\n  config ${c.config ?? '(none)'}`);
+          continue;
+        }
+        const cwd = buildFixture(c.fixture, c.name, workdir, { evalsDir, packs, config: c.config });
+        for (const r of runScript(c.name, cwd, c.script, env)) {
+          console.log(`[${r.case}] step ${r.step}: expected ${r.expected}, got ${r.got}: ${r.pass ? 'pass' : 'FAIL'}`);
+          if (!r.pass) failed += 1;
+        }
+        continue;
+      }
       const args = claudeArgs(c.prompt, env);
       const transcript = join(workdir, `${c.name}.transcript.jsonl`);
       if (dry) {
@@ -136,7 +155,7 @@ export function main(argv, env = process.env) {
     console.error(err instanceof Error ? err.message : String(err));
     return 1;
   }
-  return 0;
+  return failed > 0 ? 1 : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = main(process.argv.slice(2));

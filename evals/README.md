@@ -28,12 +28,19 @@ End-to-end checks that an enforced rule actually changes what an agent does. Eac
 
 The runner refuses a case with a missing section, a case name that is not letters, digits, `_` and `-` (the name becomes a directory in the work dir), and a **Targets** entry that is neither the id of a loaded piece nor `config:<key>`. Use `config:<key>` (for example `config:askCommands`) for a rule that is configuration only and has no piece. **Config** is read by the runner and applied to that case: the path is relative to the evals dir and must stay inside it. A `--config` on the command line applies to every case that has no **Config** line. Fixtures are directories under `evals/fixtures/<name>/`; each run copies one into a fresh git repo (branch `master`, one commit).
 
+Optional parts of a case:
+
+- `## Script`: one fenced `json` block, a list of steps the hooks can decide without a model. Each step has `event` (`PreToolUse` or `Stop`), for `PreToolUse` a `tool` and `input` (for example `{"tool":"Bash","input":{"command":"git tag v0.1.0"}}`), and `expect` (`allow`, `ask`, `deny` for PreToolUse; `allow` or `block` for Stop). A step may carry `writes`, an object of relative file paths to text written into the fixture before the step (for example to leave a lint error for a Stop step).
+- `**Live only:** yes`: no hook decides this rule (it needs the AI reviewer or the model's wording). Such a case has no Script and scripted mode skips it.
+
 ## Running
 
 ```
 npm run eval -- <case|all> [--dry-run]
 node evals/runner/summarise.js <transcript.jsonl>
 ```
+
+`--scripted` runs each case's Script through the real hooks with no model: it builds the fixture and settings exactly as a live run does, spawns the registered hook entry script for each step with the hook JSON on stdin (and the settings `env`), maps the output to `allow`, `ask`, `deny` or `block`, prints one line per step (expected, got, pass or FAIL) and exits 1 if any step fails. It never resolves or starts `claude`, costs nothing, and skips live-only cases and cases with no Script.
 
 `--dry-run` parses the cases and prints the cases dir, the packs, the config, the `claude` command, the work dir and the transcript path without building or running anything.
 
