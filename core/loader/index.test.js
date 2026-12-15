@@ -33,9 +33,9 @@ describe('parsePiece / loadPieces', () => {
   });
 
   it('parses frontmatter, body and optional check', () => {
-    const f = write('pack', 'a.md', piece('id: a\nevents: [task.closing]\npaths: ["**/*.ts"]\ncheck: npm run lint', 'Hello'));
+    const f = write('pack', 'a.md', piece('id: a\nevents: [task.closing]\npaths: ["**/*.ts"]\ncheck: npm run lint\nwhy: Lint errors fail CI.', 'Hello'));
     const [p] = loadPieces([join(root, 'pack')]);
-    expect(p).toEqual({ id: 'a', events: ['task.closing'], paths: ['**/*.ts'], check: 'npm run lint', body: 'Hello', file: f });
+    expect(p).toEqual({ id: 'a', events: ['task.closing'], paths: ['**/*.ts'], check: 'npm run lint', why: 'Lint errors fail CI.', body: 'Hello', file: f });
   });
 
   it('defaults paths to [] and check to undefined', () => {

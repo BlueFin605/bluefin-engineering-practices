@@ -68,4 +68,6 @@ in the fixture, and saves `<workdir>/<case>.transcript.jsonl`. `EVAL_WORKDIR` mu
 
 ## Rule for contributors
 
+A case that needs project config says so in a `**Run with:**` line; the config files live in `evals/configs/` and are passed with `--config`.
+
 Every enforced rule gets at least one eval whose **Targets** names its piece. An incident becomes a rule plus an eval that reproduces it.
