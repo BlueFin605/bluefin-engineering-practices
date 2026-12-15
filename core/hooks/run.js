@@ -50,8 +50,16 @@ import { rmSync } from 'node:fs';
 /**
  * @typedef {object} HookOutcome
  * @property {object|null} output JSON for stdout, or null for no output.
- * @property {0} exitCode Always 0: infrastructure faults fail open.
+ * @property {0} exitCode Always 0: infrastructure faults fail open (ask, on PreToolUse).
  */
+
+/**
+ * The reason shown when a PreToolUse guard could not run: the human decides whether the call goes ahead unchecked.
+ * @param {string} what
+ */
+export function askUnchecked(what) {
+  return `bep: the guard could not check this call (${what}); approve it only if you know it is safe.`;
+}
 
 /**
  * Combine handler results: any block wins (reasons joined); otherwise any ask wins (reasons joined); otherwise allow.
@@ -206,7 +214,8 @@ function trackSessionFiles(hookType, payload, ctx, git) {
 /**
  * Run one hook invocation: map the payload to events, dispatch each to its handler,
  * log one line per event, and build the response. Never throws; a fault in a handler
- * or adapter is logged as an escalation and the event allows (fail open).
+ * or adapter is logged as an escalation: on PreToolUse the call asks the human (the guard could not check it);
+ * on every other hook the event allows (fail open).
  * @param {string} hookType `Stop` or `PostToolUse`.
  * @param {Record<string, any>} payload Hook JSON from stdin.
  * @param {RunConfig} [config]
@@ -234,6 +243,11 @@ export async function runHook(hookType, payload, config = {}) {
     for (const a of adapters) events.push(...a.mapEvents(hookType, payload, { exec: config.exec, projectDir, deadline, sleep: config.sleep }));
   } catch (err) {
     process.stderr.write(`bep: adapter error: ${err.message}\n`);
+    if (hookType === 'PreToolUse') {
+      const reason = askUnchecked(`adapter error: ${err.message}`);
+      log({ event: hookType, repo, checks: [], decision: 'ask', durationMs: 0, escalation: `adapter error: ${err.message}`, reason: truncate(reason, REASON_MAX) });
+      return { output: buildResponse(hookType, { decision: 'ask', reason }), exitCode: 0 };
+    }
     log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `adapter error: ${err.message}` });
     return { output: null, exitCode: 0 };
   }
@@ -294,7 +308,9 @@ export async function runHook(hookType, payload, config = {}) {
       result = await (handler ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, prSize: config.prSize, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands, askCommands: config.askCommands });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
-      result = { decision: 'allow', escalation: `handler error: ${err.message}` };
+      result = hookType === 'PreToolUse'
+        ? { decision: 'ask', reason: askUnchecked(`handler error for ${event}: ${err.message}`), escalation: `handler error: ${err.message}` }
+        : { decision: 'allow', escalation: `handler error: ${err.message}` };
     }
     // A registered handler uses only the pieces it needs (usually those with a `check`); the event's
     // text pieces still reach the model on hooks that take context (see guidance.js).

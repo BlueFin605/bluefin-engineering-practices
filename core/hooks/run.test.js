@@ -164,6 +164,25 @@ describe('runHook', () => {
     const out = await runHook('Stop', { cwd: process.cwd() }, { adapters: ['/nonexistent/adapter.js'] });
     expect(out).toEqual({ output: null, exitCode: 0 });
   });
+
+  it('asks on PreToolUse when a handler throws', async () => {
+    const out = await runHook('PreToolUse', { cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'ls' } }, { handlers: { 'action.requested': () => { throw new Error('boom'); } } });
+    expect(out.exitCode).toBe(0);
+    expect(out.output.hookSpecificOutput.permissionDecision).toBe('ask');
+    expect(out.output.hookSpecificOutput.permissionDecisionReason).toMatch(/could not check this call.*boom/);
+  });
+
+  it('asks on PreToolUse when an adapter cannot be loaded', async () => {
+    const out = await runHook('PreToolUse', { cwd: process.cwd() }, { adapters: ['/nonexistent/adapter.js'] });
+    expect(out.output.hookSpecificOutput.permissionDecision).toBe('ask');
+  });
+
+  it('lets a handler block beat the ask from a crashed handler', async () => {
+    const out = await runHook('PreToolUse', { cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'git push' } }, {
+      handlers: { 'action.requested': () => { throw new Error('boom'); }, 'push.requested': () => ({ decision: 'block', reason: 'no' }) },
+    });
+    expect(out.output.hookSpecificOutput.permissionDecision).toBe('deny');
+  });
 });
 
 describe('jira config problem', () => {

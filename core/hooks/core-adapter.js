@@ -192,8 +192,10 @@ export function mapEvents(hookType, payload, opts = {}) {
     const dirs = [...new Set(findPushCommands(command, cwd, { dialect }).filter((p) => !p.deleting).map((p) => p.dir))];
     return dirs.flatMap((dir) => prChanged(dir, exec, opts));
   } catch (err) {
-    process.stderr.write(`bep: pr.changed detection failed: ${err instanceof Error ? err.message : err}\n`);
-    return [];
+    const reason = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`bep: pr.changed detection failed: ${reason}\n`);
+    // A PreToolUse push that cannot be read must not pass unchecked: hand the guard an event it will ask on.
+    return hookType === 'PreToolUse' ? [...requested, { event: 'push.requested', data: { repoDir: cwd, refs: [], parseError: reason.split(/\r?\n/)[0] } }] : [];
   }
 }
 

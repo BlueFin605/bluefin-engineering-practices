@@ -195,7 +195,7 @@ The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash or 
 
 ## Failure behavior
 
-- **Infrastructure fails open.** A crash, unreadable config, adapter error, handler error, missing Jira credential, `gh` failure or git failure is logged as an escalation and the agent is allowed to continue. An unexpected hook failure shows a `systemMessage` so it is not silent. A bad or missing Jira config only disables Jira. `gh` calls time out after 10s and retry transient failures twice. The hook always exits 0.
+- **Infrastructure fails open.** A crash, unreadable config, adapter error, handler error, missing Jira credential, `gh` failure or git failure is logged as an escalation and the agent is allowed to continue. An unexpected hook failure shows a `systemMessage` so it is not silent. A bad or missing Jira config only disables Jira. `gh` calls time out after 10s and retry transient failures twice. On `PreToolUse` (where ask is available) a crash, bad config, adapter or handler error, or a `gh` failure in the merged-PR push check asks the human to approve instead of allowing; the other hooks stay fail-open. The hook always exits 0.
 - **The reviewer fails closed.** If the reviewer times out, cannot start, or returns something unusable, the work is blocked rather than passed. The review is retried on the next attempt.
 - **A PR review that cannot run allows the push.** The agent sees a visible "review skipped" message instead of a pass.
 - **Loop guards.** After 3 identical blocks while Claude Code reports `stop_hook_active`, the hook allows the stop and tells the agent to stop and ask the human owner, so a stuck agent cannot loop forever.

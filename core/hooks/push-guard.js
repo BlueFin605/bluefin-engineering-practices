@@ -101,14 +101,17 @@ function protectedDecision(ctx, dir) {
  * push.requested (PreToolUse): deny a push to, or deletion of, a protected branch (including via a glob refspec,
  * `--all` when a protected branch exists locally, and any `--mirror`); and a push to a branch whose pull request
  * has merged and that has no open one.
- * The protected-branch check fails closed (an error denies); the merged-PR check fails open when `gh` cannot
- * answer, recording an escalation and a `systemMessage`.
+ * The protected-branch check fails closed (an error denies); the merged-PR check asks the human when `gh` cannot
+ * answer, recording an escalation. An event that could not be parsed (`data.parseError`) also asks.
  * @param {import('./handlers.js').HandlerContext} ctx
  * @returns {import('./handlers.js').HandlerResult}
  */
 export function pushRequested(ctx) {
   const dir = typeof ctx.data.repoDir === 'string' ? ctx.data.repoDir : ctx.cwd;
   const exec = ctx.exec ?? defaultExec;
+  if (typeof ctx.data.parseError === 'string') {
+    return { decision: 'ask', reason: `bep: could not read this command to check the push (${ctx.data.parseError}); approve it only if you know it is safe.`, escalation: `push guard could not parse the command: ${ctx.data.parseError}`, checks: [{ name: 'push-protected-branch', error: ctx.data.parseError }] };
+  }
   /** @type {string[]} */
   let branches;
   try {
@@ -142,7 +145,7 @@ export function pushRequested(ctx) {
     return { decision: 'allow' };
   } catch (err) {
     const reason = err instanceof Error ? err.message.split(/\r?\n/)[0] : String(err);
-    process.stderr.write(`bep: push.requested check failed open: ${reason}\n`);
-    return { decision: 'allow', escalation: `push guard unavailable: ${reason}`, systemMessage: `bep: could not check whether this branch's PR already merged (${reason}); the push was allowed.` };
+    process.stderr.write(`bep: push.requested merged-PR check could not run, asking: ${reason}\n`);
+    return { decision: 'ask', reason: `bep: could not check whether this branch's PR already merged (${reason}); approve the push only if you know it is safe.`, escalation: `push guard unavailable: ${reason}`, checks: [{ name: 'push-merged-branch', error: reason }] };
   }
 }

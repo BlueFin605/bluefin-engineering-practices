@@ -59,6 +59,14 @@ describe('stop.js', () => {
     expect(r.stderr).toMatch(/failed open/);
   });
 
+  it('asks on PreToolUse for bad config and bad stdin', () => {
+    const pre = join(dirname(STOP), 'pre-tool-use.js');
+    for (const r of [run(pre, fixture('stop'), ['--bogus']), run(pre, 'not json')]) {
+      expect(r.status).toBe(0);
+      expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('ask');
+    }
+  });
+
   it('reads config from BEP_CONFIG, CLI args winning', () => {
     const fromFile = join(work, 'file.jsonl');
     const fromCli = join(work, 'cli.jsonl');
