@@ -164,6 +164,7 @@ Changed code passes the project's linter before work is called done.
 | `id` | yes | Unique id. |
 | `events` | yes | Events the piece applies to. |
 | `paths` | no | Globs matched against changed files. Omitted means the piece applies whatever changed. |
+| `ignore` | no | Globs removed from `paths`, so matching files never select the piece or its package. The generic checks ignore `**/evals/fixtures/**`, which fail on purpose. |
 | `check` | no | Shell command. Exit code 0 passes. Run in the nearest directory holding a `package.json` or `*.csproj`. |
 | `why` | no | One sentence saying what goes wrong without the rule. Shown as a `Why: <why>` line at the end of the failure reason when the piece's `check` fails. A piece with a `check` but no `why` logs a warning (shown once per distinct set, like a bad `source`); text-only pieces do not need one. |
 | `origin` | no | Where the rule came from: an incident, ADR, ticket key or doc (or "general practice"). Informational; the loader keeps it on the piece. Not `source`, which loads text. |

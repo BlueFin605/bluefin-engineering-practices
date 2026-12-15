@@ -2,6 +2,7 @@
 id: lint
 events: [task.closing]
 paths: ["**/*.{ts,js}"]
+ignore: ["**/evals/fixtures/**"]
 check: npm run lint
 why: "Lint errors left in place fail the pull request in CI and cost a review round trip."
 origin: BEP-22

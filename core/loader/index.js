@@ -10,6 +10,7 @@ import { parse as parseYaml } from 'yaml';
  * @typedef {object} Piece
  * @property {string} id Unique piece id.
  * @property {string[]} events Events the piece applies to (e.g. `task.closing`). Never empty.
+ * @property {string[]} [ignore] Globs excluded from `paths` (picomatch `ignore`), e.g. deliberately failing fixtures.
  * @property {string[]} paths Glob patterns matched against repo-relative, forward-slash
  *   changed-file paths. Empty array means the piece applies regardless of changed files.
  * @property {string|undefined} check Optional shell command run by the gate.
@@ -74,6 +75,9 @@ export function parsePiece(text, file) {
   if (fm.paths !== undefined && !isStringArray(fm.paths)) {
     throw fail('"paths" must be a list of glob strings');
   }
+  if (fm.ignore !== undefined && !isStringArray(fm.ignore)) {
+    throw fail('"ignore" must be a list of glob strings');
+  }
   if (fm.check !== undefined && (typeof fm.check !== 'string' || fm.check.trim() === '')) {
     throw fail('"check" must be a non-empty string');
   }
@@ -89,6 +93,7 @@ export function parsePiece(text, file) {
     id: fm.id.trim(),
     events: fm.events,
     paths: fm.paths ?? [],
+    ignore: fm.ignore ?? [],
     check: fm.check,
     body: (m[2] ?? '').trim(),
     ...(fm.why !== undefined && { why: fm.why.trim() }),
@@ -259,8 +264,8 @@ export function selectPieces(pieces, { event, changedFiles = [] }) {
   const files = changedFiles.map(normalizePath);
   return pieces.filter((p) => {
     if (!p.events.includes(event)) return false;
-    if (p.paths.length === 0) return true;
-    const isMatch = picomatch(p.paths, { dot: true });
+    if (p.paths.length === 0 && (p.ignore ?? []).length === 0) return true;
+    const isMatch = pathMatcher(p);
     return files.some((f) => isMatch(f));
   });
 }
@@ -274,9 +279,20 @@ export function selectPieces(pieces, { event, changedFiles = [] }) {
  */
 export function matchFiles(piece, changedFiles) {
   const files = changedFiles.map(normalizePath);
-  if (piece.paths.length === 0) return files;
-  const isMatch = picomatch(piece.paths, { dot: true });
+  if (piece.paths.length === 0 && (piece.ignore ?? []).length === 0) return files;
+  const isMatch = pathMatcher(piece);
   return files.filter((f) => isMatch(f));
+}
+
+/**
+ * Matcher for a piece's `paths` minus its `ignore` globs. No `paths` means every file.
+ * @param {Piece} piece
+ * @returns {(file: string) => boolean}
+ */
+function pathMatcher(piece) {
+  const ignore = piece.ignore ?? [];
+  const opts = { dot: true, ...(ignore.length > 0 && { ignore }) };
+  return picomatch(piece.paths.length > 0 ? piece.paths : ['**'], opts);
 }
 
 /**

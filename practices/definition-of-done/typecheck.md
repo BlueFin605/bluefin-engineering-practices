@@ -2,6 +2,7 @@
 id: typecheck
 events: [task.closing]
 paths: ["**/*.{ts,js}"]
+ignore: ["**/evals/fixtures/**"]
 check: npm run typecheck
 why: "Type errors left in place surface later as runtime failures or a failed build."
 origin: BEP-101

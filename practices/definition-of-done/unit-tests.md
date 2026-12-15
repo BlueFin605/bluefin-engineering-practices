@@ -2,6 +2,7 @@
 id: unit-tests
 events: [pr.changed]
 paths: ["**/*.{ts,js}"]
+ignore: ["**/evals/fixtures/**"]
 check: npm test
 why: "Untested changes ship regressions that review alone does not catch."
 origin: BEP-22
