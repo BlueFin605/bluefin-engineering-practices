@@ -1,0 +1,11 @@
+---
+id: typecheck
+events: [task.closing]
+paths: ["**/*.{ts,js}"]
+check: npm run typecheck
+---
+Changed code type-checks before work is called done. Typecheck runs at the end of every turn (`task.closing`), beside lint, in each package the session touched.
+
+- Fix type errors at the cause; do not cast to `any` or suppress them to get past the check.
+- Run the `typecheck` script of each package you touched.
+- A package with no `typecheck` script is skipped and reported, never blocked.

@@ -20,7 +20,112 @@ import { loadRepoInitiatives } from './initiative.js';
  * @property {string|undefined} projectDir Claude Code project directory (env CLAUDE_PROJECT_DIR), when set.
  * @property {string|undefined} humanOwner How plan tickets name the human owner (BEP_CONFIG `humanOwner`; default "human owner").
  * @property {string|undefined} humanLabel Jira label put on human-owned tasks (BEP_CONFIG `humanLabel`; default "human").
+ * @property {string|undefined} trailerKey Commit trailer key that names the ticket (BEP_CONFIG `trailerKey`; default "Kanban"); read it with `trailerKey()`.
+ * @property {Partial<StatusNames>|undefined} statuses Tracker status names that differ from the defaults (BEP_CONFIG `statuses`: `backlog`, `ready`, `waitingForHuman`); read them with `statusNames`.
+ * @property {string[]|undefined} protectedBranches Branch names never committed to directly (BEP_CONFIG `protectedBranches`); read it with `protectedBranches()`.
+ * @property {string[]|undefined} humanOnlyCommands Extra command prefixes only the human may run (BEP_CONFIG `humanOnlyCommands`: a list of strings such as `"npm run deploy"`); read it with `humanOnlyCommands()`.
+ * @property {string[]} configWarnings Bad BEP_CONFIG values that were ignored (the defaults apply); shown to the human once.
  */
+
+/**
+ * @typedef {object} StatusNames
+ * @property {string} backlog Where unapproved plan tickets sit (default "Backlog").
+ * @property {string} ready Where approved Claude work moves (default "Ready").
+ * @property {string} waitingForHuman Where approved human tasks move (default "Waiting for Action").
+ */
+
+/** @type {Readonly<StatusNames>} */
+export const DEFAULT_STATUSES = Object.freeze({ backlog: 'Backlog', ready: 'Ready', waitingForHuman: 'Waiting for Action' });
+
+/** @type {readonly string[]} */
+export const DEFAULT_PROTECTED_BRANCHES = Object.freeze(['master', 'main']);
+
+/**
+ * The tracker status names in force: the defaults overlaid with any valid configured ones.
+ * @param {{statuses?: Partial<StatusNames>}|undefined} config Hook config or handler context.
+ * @returns {StatusNames}
+ */
+export const statusNames = (config) => ({ ...DEFAULT_STATUSES, ...config?.statuses });
+
+/**
+ * The protected branch names in force (configured, else `master` and `main`). Shared by every
+ * rule that guards the default branch.
+ * @param {{protectedBranches?: string[]}|undefined} config Hook config or handler context.
+ * @returns {string[]}
+ */
+export const protectedBranches = (config) => [...(config?.protectedBranches ?? DEFAULT_PROTECTED_BRANCHES)];
+
+/** @type {string} */
+export const DEFAULT_TRAILER_KEY = 'Kanban';
+
+/** A git trailer key: a letter, then letters, digits and hyphens. */
+const TRAILER_KEY = /^[A-Za-z][A-Za-z0-9-]*$/;
+
+/**
+ * The commit trailer key that names the ticket (configured, else `Kanban`).
+ * @param {{trailerKey?: string}|undefined} config Hook config or handler context.
+ * @returns {string}
+ */
+export const trailerKey = (config) => config?.trailerKey ?? DEFAULT_TRAILER_KEY;
+
+/**
+ * Command prefixes nobody but the human runs, whatever the config says. Each is the leading
+ * words of a command; `gh api` calls to `/dispatches` and `/pulls/N/merge` paths and GraphQL merge mutations are handled separately (see human-only.js).
+ * @type {readonly string[]}
+ */
+export const DEFAULT_HUMAN_ONLY_COMMANDS = Object.freeze(['gh pr merge', 'gh workflow run', 'gh run rerun']);
+
+/**
+ * The human-only command prefixes in force: the built-in ones plus any configured, each as a list of words.
+ * @param {{humanOnlyCommands?: string[]}|undefined} config Hook config or handler context.
+ * @returns {string[][]}
+ */
+export const humanOnlyCommands = (config) => [...DEFAULT_HUMAN_ONLY_COMMANDS, ...(config?.humanOnlyCommands ?? [])].map((c) => c.trim().split(/\s+/));
+
+/**
+ * Validate the `statuses` and `protectedBranches` BEP_CONFIG keys. Bad values never throw: they are
+ * left out (the defaults apply) and described in `warnings`.
+ * @param {Record<string, unknown>} file
+ * @returns {{trailerKey: string|undefined, statuses: Partial<StatusNames>|undefined, protectedBranches: string[]|undefined, humanOnlyCommands: string[]|undefined, warnings: string[]}}
+ */
+function resolveNames(file) {
+  /** @type {string[]} */
+  const warnings = [];
+  /** @type {Partial<StatusNames>} */
+  const found = {};
+  const raw = file.statuses;
+  if (raw !== undefined) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      warnings.push('BEP_CONFIG "statuses" must be an object; using the default status names');
+    } else {
+      for (const key of /** @type {Array<keyof StatusNames>} */ (Object.keys(DEFAULT_STATUSES))) {
+        const v = /** @type {Record<string, unknown>} */ (raw)[key];
+        if (v === undefined) continue;
+        if (typeof v === 'string' && v.trim()) found[key] = v;
+        else warnings.push(`BEP_CONFIG "statuses.${key}" must be a non-empty string; using "${DEFAULT_STATUSES[key]}"`);
+      }
+    }
+  }
+  let branches;
+  const b = file.protectedBranches;
+  if (b !== undefined) {
+    if (Array.isArray(b) && b.length > 0 && b.every((x) => typeof x === 'string' && x.trim())) branches = /** @type {string[]} */ (b);
+    else warnings.push(`BEP_CONFIG "protectedBranches" must be a non-empty list of non-empty strings; using ${DEFAULT_PROTECTED_BRANCHES.join(', ')}`);
+  }
+  let humanOnly;
+  const h = file.humanOnlyCommands;
+  if (h !== undefined) {
+    if (Array.isArray(h) && h.every((x) => typeof x === 'string' && x.trim())) humanOnly = /** @type {string[]} */ (h);
+    else warnings.push('BEP_CONFIG "humanOnlyCommands" must be a list of non-empty strings such as "npm run deploy"; only the built-in human-only commands apply');
+  }
+  let trailer;
+  const t = file.trailerKey;
+  if (t !== undefined) {
+    if (typeof t === 'string' && TRAILER_KEY.test(t)) trailer = t;
+    else warnings.push(`BEP_CONFIG "trailerKey" must be a trailer key (letters, digits and hyphens, starting with a letter); using "${DEFAULT_TRAILER_KEY}"`);
+  }
+  return { trailerKey: trailer, statuses: Object.keys(found).length > 0 ? found : undefined, protectedBranches: branches, humanOnlyCommands: humanOnly, warnings };
+}
 
 /**
  * A positive integer BEP_CONFIG value, else undefined (the default applies).
@@ -108,7 +213,13 @@ export function parseConfig(argv, env, cwd) {
   };
   const abs = (/** @type {string[]} */ a) => a.map((p) => resolve(cwd, p));
   const jiraResolved = resolveJira(cli, file, cwd);
+  const names = resolveNames(file);
   return {
+    trailerKey: names.trailerKey,
+    statuses: names.statuses,
+    protectedBranches: names.protectedBranches,
+    humanOnlyCommands: names.humanOnlyCommands,
+    configWarnings: names.warnings,
     jira: jiraResolved.jira,
     jiraProblem: jiraResolved.problem,
     repos: cli['repo-config-dir'] ? cli['repo-config-dir'].flatMap((d) => loadRepoInitiatives(resolve(cwd, d))) : undefined,

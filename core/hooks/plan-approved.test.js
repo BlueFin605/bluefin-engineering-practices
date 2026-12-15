@@ -72,9 +72,10 @@ function mockJira({ statuses = {}, transitions = TRANSITIONS, transitionsByKey =
   return { fetch, calls };
 }
 
-const approve = (jira, data = { recordDir: 'aidlc/spaces/default/intents/x' }) =>
+const approve = (jira, data = { recordDir: 'aidlc/spaces/default/intents/x' }, extra = {}) =>
   defaultHandlers['plan.approved']({
     event: 'plan.approved', data, payload: {}, cwd, stateDir: join(cwd, '.bep'), getPieces: () => [],
+    ...extra,
     jira: jira && { site: 'https://x.atlassian.net', credential: 'c', getAuth: () => 'Basic zzz', ...jira },
   });
 const moved = (calls) => calls.filter((c) => c.method === 'POST' && /transitions$/.test(c.path)).map((c) => c.path.match(/BEP-\d+/)[0] + ':' + c.body.transition.id);
@@ -139,6 +140,18 @@ describe('plan.approved', () => {
     const { fetch, calls } = mockJira();
     await approve({ fetch });
     expect(moved(calls)).toEqual(expect.arrayContaining(['BEP-8:12', 'BEP-7:12']));
+  });
+
+  it('honours custom status names from config', async () => {
+    writePlan();
+    const { fetch, calls } = mockJira({
+      statuses: Object.fromEntries(['BEP-1', 'BEP-2', 'BEP-3', 'BEP-4', 'BEP-5', 'BEP-7', 'BEP-8'].map((k) => [k, 'Icebox'])),
+      transitions: [{ id: '21', name: 'x', to: { name: 'To Do' } }, { id: '22', name: 'y', to: { name: 'Blocked' } }],
+    });
+    const r = await approve({ fetch }, undefined, { statuses: { backlog: 'Icebox', ready: 'To Do', waitingForHuman: 'Blocked' } });
+    expect(r.escalation).toBeUndefined();
+    expect(moved(calls)).toEqual(expect.arrayContaining(['BEP-3:21', 'BEP-8:22', 'BEP-7:22']));
+    expect(r.checks).toEqual(expect.arrayContaining([{ key: 'BEP-8', from: 'Icebox', to: 'Blocked', ok: true }]));
   });
 
   it('skips an issue already in the target status', async () => {

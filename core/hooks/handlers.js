@@ -15,6 +15,7 @@ import { loadReviews, planInitiatives, planRepos, saveReviews, sha256, syncPlanF
 import { prChanged } from './pr-review.js';
 import { sessionStarted } from './session-audit.js';
 import { toAdf } from '../../practices/work-breakdown/jira-sync.js';
+import { actionRequested } from './human-only.js';
 import { pushRequested } from './push-guard.js';
 import { workScoped } from './work-scope.js';
 // Phase 1 shortcut: core imports the work-breakdown validator directly. Move behind a
@@ -62,6 +63,10 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer (default 200000).
  * @property {string} [humanOwner] How plan tickets name the human owner (default "human owner").
  * @property {string} [humanLabel] Jira label for human-owned tasks (default "human").
+ * @property {string} [trailerKey] Commit trailer key that names the ticket (default `Kanban`).
+ * @property {Partial<import('./config.js').StatusNames>} [statuses] Tracker status names that differ from the defaults.
+ * @property {string[]} [protectedBranches] Protected branch names (default `master`, `main`).
+ * @property {string[]} [humanOnlyCommands] Extra command prefixes only the human may run.
  * @property {number} [checkTimeoutMs] Per-check timeout for the Definition-of-Done gate.
  * @property {() => import('../loader/index.js').Piece[]} getPieces Pieces from the configured pack and profile (loaded lazily, once).
  */
@@ -385,6 +390,7 @@ export const defaultHandlers = {
   'task.closing': taskClosing,
   'pr.changed': prChanged,
   'push.requested': pushRequested,
+  'action.requested': actionRequested,
   'work.scoped': workScoped,
   'session.started': sessionStarted,
 };

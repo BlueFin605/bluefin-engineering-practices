@@ -4,9 +4,10 @@ AI-focused engineering practices, plus the hooks and adapters that load and enfo
 
 ## What you get
 
-- **Definition-of-Done gate.** On `Stop`, the files the session edited select the matching practices and their fast checks (lint) run; the agent cannot end its turn while one fails. Dirty files from other sessions or unrelated packages are ignored (a session with neither tracked edits nor a baseline, such as one started before the hook was installed, is gated on every changed file). A branch rule blocks commits on `master`/`main` that are not on origin. The slow checks (unit tests) run later, on the pull request.
+- **Definition-of-Done gate.** On `Stop`, the files the session edited select the matching practices and their fast checks (lint, typecheck) run; the agent cannot end its turn while one fails. Dirty files from other sessions or unrelated packages are ignored (a session with neither tracked edits nor a baseline, such as one started before the hook was installed, is gated on every changed file). A branch rule blocks commits on `master`/`main` that are not on origin. A trailer rule blocks commits the session made without a `Kanban: <PROJECT>-<n>` trailer: commits reachable from HEAD but not from the session's starting HEAD or any remote-tracking ref, and authored since the session began, so commits arriving by pull, merge of origin, rebase onto upstream or a branch switch are not blamed on the session (merge commits exempt; key from `trailerKey`). The slow checks (unit tests) run later, on the pull request.
 - **Work-breakdown practice.** The agent writes a machine-readable `plan.yaml` (epic, stories, tasks). The format is validated, synced to Jira, and reviewed by an LLM reviewer.
-- **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run (the lint checks again, plus the unit tests) and the diff is reviewed against a checklist; the reviewer is told the repository's visibility (public, private, or unknown, treated as public) so public-only rules apply correctly; the verdict is posted as one PR comment.
+- **Pull-request review.** After `gh pr create` or a push to an open PR, the PR's checks re-run (the lint and typecheck checks again, plus the unit tests) and the diff is reviewed against a checklist; the reviewer is told the repository's visibility (public, private, or unknown, treated as public) so public-only rules apply correctly; the verdict is posted as one PR comment.
+- **Human-only actions.** A `PreToolUse` check denies `gh pr merge`, `gh workflow run`, `gh run rerun`, `gh api` calls to a `/dispatches` or `/pulls/N/merge` path, `gh api graphql` merge and auto-merge mutations, and any extra commands listed in config `humanOnlyCommands`. The denial names `humanOwner` (else "a human") and tells the agent to raise a human task. Bash and PowerShell command lines are parsed, wrappers such as `env`, `sudo` and `bash -c` are seen through, the commands inside `$( … )` and backticks are checked too, a command whose program is a variable is denied, and a `gh` or `git push` hidden in `eval` is denied; so `echo "gh pr merge"` and `gh pr view` are allowed.
 - **Event log.** Every event appends one JSONL line; `core/log-summary.js` turns the log into a report. Each line also carries `contextChars` (characters of practice text the event injected) when it injected any. A block or escalation line also carries a short `reason` (first 300 characters), and a reviewer check lists up to 5 must-fix findings (`mustFixFindings`, messages cut to 200 characters, with the `itemId` when the reviewer gave one; a `confirmation` object appears when a single-item failure was re-run). Each line's `repo` is the repo the event was about (a worktree resolves to its main repo); an event that concerned several repos also carries a `repos` array and counts once in each under "By repo". Each line also carries the `initiative` the event belonged to (a plan event's own; otherwise the repo's branch-mapped or active initiative from `--repo-config-dir`), with an `initiatives` array when there is more than one; it is omitted when unknown.
 
 ## Requirements
@@ -41,7 +42,7 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
@@ -53,7 +54,7 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|Write|Edit|MultiEdit",
+        "matcher": "Bash|PowerShell|Write|Edit|MultiEdit",
         "hooks": [
           {
             "type": "command",
@@ -100,7 +101,7 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
 }
 ```
 
-`SessionStart` is optional: with it, pieces on `session.started` run as a repository audit (at most once per repo per 24 hours, never blocking; a failure is reported to the model to pass on) and the session's dirty-file baseline is taken before the first tool call. `SubagentStart` and `SubagentStop` are optional: with them, a failing check in files a still-running background subagent is editing does not block the main agent's Stop (it is reported and logged as `deferred`), and the subagent is gated when it stops. Without them everything behaves as before.
+`SessionStart` is optional but recommended: with it, the guidance of the pieces on `session.started`, `task.closing`, `action.requested` and `push.requested` reaches the agent at the start of each session (without it, only deny and block reasons carry it); pieces on `session.started` with a `check` run as a repository audit (at most once per repo per 24 hours, never blocking; a failure is reported to the model to pass on) and the session's dirty-file baseline is taken before the first tool call. `SubagentStart` and `SubagentStop` are optional: with them, a failing check in files a still-running background subagent is editing does not block the main agent's Stop (it is reported and logged as `deferred`), and the subagent is gated when it stops. Without them everything behaves as before.
 
 Keep the hook `timeout` (seconds) above `deadlineMs` (see Config), so the hook stops its own work before Claude Code would kill it.
 
@@ -118,11 +119,17 @@ Options go on the command line, or in a JSON file named by the `BEP_CONFIG` envi
 | `--jira-config-path <dotted.path>` | | Where the Jira block sits in that file. Default `practices.jira`. |
 | | `humanOwner` | How plan tickets name the human owner. Default `human owner`. |
 | | `humanLabel` | Jira label on tasks for the human owner. Default `human`. |
+| | `statuses` | Tracker status names, an object with `backlog`, `ready` and `waitingForHuman`. Defaults `Backlog`, `Ready`, `Waiting for Action`. Missing keys keep their default. |
+| | `protectedBranches` | Branches the Definition-of-Done branch rule guards: commits on them that are not on origin block. A non-empty list of names. Default `["master", "main"]`. |
+| | `trailerKey` | Commit trailer key that names the ticket. Every commit the session makes needs `<trailerKey>: <PROJECT>-<n>` or Stop blocks. A git trailer key (letters, digits, hyphens). Default `Kanban`. |
+| | `humanOnlyCommands` | Extra commands only the human may run, added to the built-in `gh pr merge`, `gh workflow run`, `gh run rerun`, `gh api .../dispatches`, `gh api .../pulls/N/merge` and the `gh api graphql` merge mutations. A list of strings, each the leading words of a command, such as `["npm run deploy", "terraform apply"]`; a command matches when it starts with those words. A value that is not a list of non-empty strings is ignored with a warning. |
 | | `escalateTo` | Who the agent is told to ask after repeated gate failures. Default: the human owner. |
 | | `checkTimeoutMs` | Timeout per check. Default 120000. |
 | | `reviewTimeoutMs` | Timeout for one review. Default 100000. |
 | | `deadlineMs` | Total time one hook run may spend. Default 270000. |
 | | `prDiffLimit` | Characters of PR diff sent to the reviewer. Default 200000. |
+
+A `statuses`, `protectedBranches` or `humanOnlyCommands` value of the wrong type is ignored, its default applies, and a warning is shown once via `systemMessage`.
 
 The Jira block has two string fields:
 
@@ -156,8 +163,17 @@ Changed code passes the project's linter before work is called done.
 | `events` | yes | Events the piece applies to. |
 | `paths` | no | Globs matched against changed files. Omitted means the piece applies whatever changed. |
 | `check` | no | Shell command. Exit code 0 passes. Run in the nearest directory holding a `package.json` or `*.csproj`. |
+| `source` | no | `<path>[#<heading>]`: load the guidance text from a markdown file, path relative to the project root (a path outside it is refused). `#<heading>` selects the section from the first heading whose text equals it exactly (after trimming; case-sensitive; headings in fenced code blocks ignored) to the next heading of the same or higher level; without it the whole file minus its frontmatter is used. The piece's own body, if any, follows the sourced text. The project root is `CLAUDE_PROJECT_DIR`, else the outermost repository holding the hook's cwd (a submodule's superproject). A missing file or heading logs a warning, shows a `systemMessage` naming the piece and path once (again only when the set of warnings changes), and falls back to the piece's own body. |
 
-A piece with no `check` is guidance only. For `pr.changed`, text-only pieces become items in the reviewer's checklist.
+A piece with no `check` is guidance only. Its text reaches the agent through whatever channel the hook type has:
+
+| Pieces on | Delivered |
+|---|---|
+| `session.started`, `task.closing`, `action.requested`, `push.requested` | At every `SessionStart` (startup, resume, clear, compact) as context, with or without a `check`, grouped by event; a path-scoped piece names its globs. Text-only pieces are also appended to a Stop block reason (`task.closing`) or a PreToolUse deny reason (`action.requested`, `push.requested`). An allowed stop or command adds nothing. |
+| `pr.changed` | As items in the reviewer's checklist. |
+| any other event (`plan.drafted`, `plan.written`, `work.scoped`, ...) | As `PostToolUse` context when the event fires, matched on its changed files. |
+
+Each output lists a piece once and is capped (8000 characters at `SessionStart`, 3000 per reason), naming any pieces left out. Details: [core/events.md](core/events.md#when-piece-text-reaches-the-agent).
 
 ## Events
 
@@ -169,10 +185,11 @@ A piece with no `check` is guidance only. For `pr.changed`, text-only pieces bec
 | `pr.changed` | A pull request was opened or its branch was pushed; checks and review re-run. |
 | `plan.written` | A pending `plan.yaml` was written or edited; it is validated, synced and reviewed at once. |
 | `session.started` | A session started, resumed, cleared or compacted; pieces with a `check` run as a repository audit (at most once per repo per 24 hours, never blocking). |
-| `push.requested` | The agent is about to run `git push`; a push to a branch whose PR has already merged is denied. |
+| `push.requested` | The agent is about to run `git push`; a push to, or deletion of, a protected branch (default `master`, `main`; config `protectedBranches`), including by glob refspec, `--all` or `--mirror`, is denied, as is a push to a branch whose PR has already merged. |
+| `action.requested` | The agent is about to run a Bash or PowerShell command (`PreToolUse`); `gh pr merge`, `gh workflow run`, `gh run rerun`, `gh api` merge and dispatch routes and any config `humanOnlyCommands` are denied, naming the `humanOwner`. |
 | `work.scoped` | An AI-DLC intent was created or its repos changed; advisory check that its description does not name a repo outside its scope. |
 
-The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash call running `git push` becomes `push.requested`, which is denied when the branch's PR has already merged (`core/hooks/pre-tool-use.js`, registered under `PreToolUse` above). Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events and `work.scoped`: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
+The built-in adapter maps `Stop` to `task.closing`, and a `PostToolUse` Bash or PowerShell call running `gh pr create` or `git push` on an open PR to `pr.changed`. A `PreToolUse` Bash or PowerShell call running `git push` becomes `push.requested`, which is denied when it targets a protected branch (use a feature branch and a pull request) or the branch's PR has already merged (`core/hooks/pre-tool-use.js`, registered under `PreToolUse` above). The same call also raises `action.requested` for every parsed command, which the human-only check may deny. Workflow-specific adapters, such as `adapters/aidlc` for the AI-DLC workflow, add `plan.*` events and `work.scoped`: pass `--adapter adapters/aidlc/index.js`. Full details are in [core/events.md](core/events.md).
 
 ## Failure behavior
 
@@ -200,7 +217,7 @@ Plan task `owner` values are now `claude` | `human`. A `plan.yaml` using any oth
 
 ## Practices included
 
-`practices/definition-of-done` (branch rule, protected default branch, lint, unit tests on the PR, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
+`practices/definition-of-done` (branch rule, protected default branch, human-only actions, lint, typecheck, unit tests on the PR, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
 
 ## License
 

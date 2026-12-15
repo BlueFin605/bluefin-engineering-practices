@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { findPrCommand, mapEvents } from './core-adapter.js';
+import { defaultExec, findPrCommand, mapEvents } from './core-adapter.js';
 
 const CWD = resolve('/work/repo');
 const bash = (command, extra = {}) => ({ tool_name: 'Bash', cwd: CWD, tool_input: { command }, tool_response: { stdout: '' }, ...extra });
@@ -85,11 +85,18 @@ describe('mapEvents pr.changed', () => {
     expect(sleeps).toEqual([1000, 2000]);
   });
 
+  it('refuses to spawn the real runner under test (BEP_TEST), so unstubbed tests fail loudly', () => {
+    expect(() => defaultExec('gh', ['pr', 'view'], { cwd: CWD })).toThrow(/inject exec/);
+    delete globalThis.__bepRealExec; // expected hit; keep the setup-file guard quiet
+  });
+
   it('does not start a retry with less time left than the per-call timeout', () => {
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const exec = vi.fn(() => { throw new Error('spawnSync gh ETIMEDOUT'); });
     const events = mapEvents('PostToolUse', bash('git push'), { exec, sleep: () => {}, deadline: Date.now() + 5_000 });
     expect(exec).toHaveBeenCalledTimes(1);
     expect(events[0].data.unavailable).toContain('ETIMEDOUT');
+    err.mockRestore();
   });
 
   it('surfaces a detection failure as pr.changed {unavailable} once retries are exhausted', () => {
@@ -126,6 +133,22 @@ describe('mapEvents pr.changed', () => {
 
   it('still maps Stop to task.closing', () => {
     expect(mapEvents('Stop', { stop_hook_active: true })).toEqual([{ event: 'task.closing', data: { stopHookActive: true } }]);
+  });
+});
+
+describe('mapEvents pr.changed with several pushes (BEP-117)', () => {
+  const post = (command) => ({ tool_name: 'Bash', cwd: CWD, tool_input: { command }, tool_response: '' });
+  const view = () => vi.fn(() => JSON.stringify({ number: 7, url: 'u', state: 'OPEN' }));
+  it('emits one pr.changed for pushes from the same directory', () => {
+    const exec = view();
+    const events = mapEvents('PostToolUse', post('git push origin a && git push origin b'), { exec });
+    expect(events).toHaveLength(1);
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
+  it('emits one per directory and skips deleting pushes', () => {
+    const events = mapEvents('PostToolUse', post('git push origin a; cd sub && git push origin b; git push --delete origin c'), { exec: view() });
+    expect(events.map((e) => e.data.repoDir)).toEqual([CWD, resolve(CWD, 'sub')]);
+    expect(mapEvents('PostToolUse', post('git push --delete origin a'), { exec: view() })).toEqual([]);
   });
 });
 

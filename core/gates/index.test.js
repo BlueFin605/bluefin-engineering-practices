@@ -76,6 +76,38 @@ describe('runChecks', () => {
     });
   });
 
+  describe('shipped typecheck piece (npm run typecheck)', () => {
+    const tc = piece({ id: 'typecheck', check: 'npm run typecheck', paths: ['**/*.ts'] });
+    const lint = piece({ id: 'lint', check: 'npm run lint', paths: ['**/*.ts'] });
+
+    it('passes when the package typecheck script succeeds', async () => {
+      write('pkg/package.json', JSON.stringify({ scripts: { typecheck: 'node -e "0"' } }));
+      write('pkg/a.ts', '');
+      const r = await runChecks([tc], ['pkg/a.ts'], { root });
+      expect(r.decision).toBe('allow');
+      expect(r.results).toMatchObject([{ pieceId: 'typecheck', exitCode: 0 }]);
+    });
+
+    it('blocks with the output when the typecheck script fails', async () => {
+      write('pkg/package.json', JSON.stringify({ scripts: { typecheck: 'node -e "console.error(\'TS2322 bad\');process.exit(2)"' } }));
+      write('pkg/a.ts', '');
+      const r = await runChecks([tc], ['pkg/a.ts'], { root });
+      expect(r.decision).toBe('block');
+      expect(r.reason).toContain('npm run typecheck');
+      expect(r.reason).toContain('TS2322 bad');
+    });
+
+    it('skips and logs a package with no typecheck script, while lint still runs there', async () => {
+      write('pkg/package.json', JSON.stringify({ scripts: { lint: 'node -e "0"' } }));
+      write('pkg/a.ts', '');
+      const r = await runChecks([lint, tc], ['pkg/a.ts'], { root });
+      expect(r.decision).toBe('allow');
+      expect(r.results.map((x) => x.pieceId)).toEqual(['lint']);
+      expect(r.noScript.map((n) => n.pieceId)).toEqual(['typecheck']);
+      expect(r.reason).toContain('npm run typecheck');
+    });
+  });
+
   it('allows when the check passes', async () => {
     write('package.json');
     const r = await runChecks([piece({ check: 'node -e "console.log(\'ok\')"' })], ['a.js'], { root });

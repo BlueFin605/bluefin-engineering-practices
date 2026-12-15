@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 // Hook state files. PostToolUse hooks can run in parallel, so a reader must never see a
 // half-written file: writes go to a temp file in the same directory and are renamed into place.
@@ -11,6 +11,51 @@ import { basename, dirname, join } from 'node:path';
  * @returns {string}
  */
 export const projectRoot = (ctx) => ctx.projectDir || ctx.cwd;
+
+/** @type {Map<string, string>} */
+const rootCache = new Map();
+
+/**
+ * The project root for a hook that runs without CLAUDE_PROJECT_DIR: the outermost repository holding
+ * `start`, so a hook run from a submodule (or a subdirectory) still anchors state and `source:` paths at
+ * the superproject. It walks up the file system, without running git: a `.git` directory is a repository
+ * root; a `.git` file whose `gitdir:` points into a `modules/` directory is a submodule, so the walk goes
+ * on to its superproject; any other `.git` file (a linked worktree) is a root. With no repository above
+ * `start`, `start` itself. Cached per process.
+ * @param {string} start
+ * @returns {string}
+ */
+export function findProjectRoot(start) {
+  const from = resolve(start);
+  const cached = rootCache.get(from);
+  if (cached !== undefined) return cached;
+  /** @type {string|undefined} */
+  let submodule;
+  let root;
+  for (let dir = from; root === undefined; dir = dirname(dir)) {
+    const git = join(dir, '.git');
+    let kind;
+    try {
+      kind = statSync(git).isDirectory() ? 'dir' : 'file';
+    } catch {
+      kind = undefined;
+    }
+    if (kind === 'dir') root = dir;
+    else if (kind === 'file') {
+      let gitdir = '';
+      try {
+        gitdir = (/^gitdir:[ \t]*(.+)$/m.exec(readFileSync(git, 'utf8'))?.[1] ?? '').trim().replace(/\\/g, '/');
+      } catch {
+        // unreadable: treat as a root
+      }
+      if (/(^|\/)modules\//.test(gitdir)) submodule = dir;
+      else root = dir;
+    }
+    if (root === undefined && dirname(dir) === dir) root = submodule ?? from;
+  }
+  rootCache.set(from, root);
+  return root;
+}
 
 /**
  * Directory for hook state files: `ctx.stateDir` (the log's directory), else `<project root>/.bep`.

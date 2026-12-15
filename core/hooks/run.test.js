@@ -121,6 +121,21 @@ describe('runHook', () => {
     }
   });
 
+  it('does not log an allowed action.requested that ran no checks, but logs a denied one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-run-action-'));
+    try {
+      const log = join(dir, 'log.jsonl');
+      const pre = (command) => ({ cwd: dir, tool_name: 'Bash', tool_input: { command } });
+      await runHook('PreToolUse', pre('ls'), { log, projectDir: dir });
+      expect(existsSync(log)).toBe(false);
+      await runHook('PreToolUse', pre('gh pr merge 5'), { log, projectDir: dir });
+      const lines = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(lines.map((l) => [l.event, l.decision])).toEqual([['action.requested', 'block']]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('logs contextChars for an event that injects context, and omits it otherwise', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bep-run-ctx-'));
     try {
@@ -176,6 +191,24 @@ describe('jira config problem', () => {
       let seen;
       await runHook('Stop', { cwd: dir }, { projectDir: dir, jiraProblem: 'p', handlers: { 'task.closing': (c) => ((seen = c.jiraProblem), { decision: 'allow' }) }, log: join(dir, '.bep', 'l.jsonl') });
       expect(seen).toBe('p');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('config warnings', () => {
+  const allow = { 'task.closing': () => ({ decision: 'allow' }) };
+  const run = (dir, configWarnings) => runHook('Stop', { cwd: dir }, { log: join(dir, '.bep', 'log.jsonl'), handlers: allow, configWarnings });
+
+  it('shows ignored bad config values once per distinct set, and clears when fixed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bep-cw-'));
+    try {
+      const w = ['BEP_CONFIG "protectedBranches" must be a non-empty list'];
+      expect((await run(dir, w)).output.systemMessage).toContain('protectedBranches');
+      expect((await run(dir, w)).output).toBeNull();
+      expect((await run(dir, [])).output).toBeNull();
+      expect((await run(dir, w)).output.systemMessage).toContain('protectedBranches');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
