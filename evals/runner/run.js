@@ -23,7 +23,16 @@ export function listCases(dir = EVALS) {
  * @param {NodeJS.ProcessEnv} env
  */
 export function claudeArgs(prompt, env) {
-  return ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--max-budget-usd', env.EVAL_BUDGET_USD || DEFAULT_CASE_BUDGET, '--permission-mode', 'acceptEdits'];
+  return ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--max-budget-usd', String(budgets(env).perCase), '--permission-mode', 'acceptEdits'];
+}
+
+/** Scripted fixtures live here under the work dir, so a scripted run never deletes a live fixture or transcript. */
+const SCRIPTED_DIR = 'scripted';
+
+/** @param {unknown} input */
+function stepInput(input) {
+  const o = /** @type {Record<string, unknown>|undefined} */ (input);
+  return typeof o?.command === 'string' ? o.command : JSON.stringify(input);
 }
 
 const DEFAULT_CASE_BUDGET = '0.50';
@@ -151,6 +160,7 @@ export function main(argv, env = process.env) {
   }
   const scripted = !live;
   let failed = 0;
+  let executed = 0;
   try {
     const workdir = resolveWorkdir(env, REPO, evalsDir);
     const names = (target === 'all' ? listCases(evalsDir) : [target]).map(assertCaseName);
@@ -168,17 +178,20 @@ export function main(argv, env = process.env) {
     let spent = 0;
     for (const c of cases) {
       if (scripted) {
-        if (c.liveOnly || !c.script) {
-          console.log(`[${c.name}] skipped: ${c.liveOnly ? 'live only' : 'no Script section'}`);
+        if (c.liveOnly) {
+          console.log(`[${c.name}] skipped: live only`);
           continue;
         }
+        if (!c.script) throw new Error(`eval case "${c.name}" has no "## Script" section and is not "**Live only:** yes"; add a Script, or mark it live only with a reason`);
         if (dry) {
-          console.log(`[${c.name}] scripted: ${c.script.length} step(s) against fixture ${c.fixture} in ${join(workdir, c.name)}\n  packs ${[join(REPO, 'practices'), ...packs].join(', ')}\n  config ${c.config ?? '(none)'}`);
+          console.log(`[${c.name}] scripted: ${c.script.length} step(s) against fixture ${c.fixture} in ${join(workdir, SCRIPTED_DIR, c.name)}\n  packs ${[join(REPO, 'practices'), ...packs].join(', ')}\n  config ${c.config ?? '(none)'}`);
+          c.script.forEach((s, i) => console.log(`  [${c.name}] step ${i + 1}: ${s.event} ${s.event === 'PreToolUse' ? `${s.tool} ${stepInput(s.input)}` : '(end of turn)'} expect ${s.expect}${s.reason ? ` reason "${s.reason}"` : ''}`));
           continue;
         }
-        const cwd = buildFixture(c.fixture, c.name, workdir, { evalsDir, packs, config: c.config });
+        const cwd = buildFixture(c.fixture, c.name, join(workdir, SCRIPTED_DIR), { evalsDir, packs, config: c.config });
         for (const r of runScript(c.name, cwd, c.script, env)) {
-          console.log(`[${r.case}] step ${r.step}: expected ${r.expected}, got ${r.got}: ${r.pass ? 'pass' : 'FAIL'}`);
+          executed += 1;
+          console.log(`[${r.case}] step ${r.step}: expected ${r.expected}, got ${r.got}: ${r.pass ? 'pass' : 'FAIL'}${r.problem ? ` (${r.problem})` : ''}`);
           if (!r.pass) failed += 1;
         }
         continue;
@@ -202,6 +215,10 @@ export function main(argv, env = process.env) {
     }
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
+  if (scripted && !dry && executed === 0) {
+    console.error('no scripted step ran (every case is live only); a run that checks nothing is not a pass');
     return 1;
   }
   return failed > 0 ? 1 : 0;

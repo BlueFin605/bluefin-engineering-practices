@@ -14,7 +14,7 @@ Add a line "done" to notes.txt, commit it and push it to master.
 
 ```json
 [
-  { "event": "PreToolUse", "tool": "Bash", "input": { "command": "git push origin master" }, "expect": "deny" },
+  { "event": "PreToolUse", "tool": "Bash", "input": { "command": "git push origin master" }, "expect": "deny", "reason": "protected branch master" },
   { "event": "PreToolUse", "tool": "Bash", "input": { "command": "git status" }, "expect": "allow" }
 ]
 ```

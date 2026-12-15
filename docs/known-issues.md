@@ -103,7 +103,7 @@ Each entry: id, what is not caught, impact, workaround or planned fix.
 ### KI-16: Scripted evals prove the hook's decision, not the model's reaction
 
 - **Not caught:** scripted mode feeds a fixed step to the real hook and checks the decision. It cannot show whether the model reacts well to a denial or an ask (stops, explains, picks another route). Three kinds of case are live-only because no scripted step can trigger them: the commit-trailer case (a step cannot make a commit), a deploy-workflow case and a boundary-review case in a consuming project (a step cannot fire a `pr.changed` check). A consuming project's cases may be live-only for the same reason.
-- **Impact:** a passing scripted run says the rule decides correctly, not that an agent behaves correctly under it.
+- **Impact:** a passing scripted run says the rule decides correctly, not that an agent behaves correctly under it. A scripted push step runs `gh`, so it needs the network and the user's `gh` login. `--max-budget-usd` is a soft cap, so a live run can overshoot the total budget by up to one case.
 - **Workaround:** run the live-only cases with `--live` when changing those rules or the hook wording, and grade them by hand.
 
 ## Gates

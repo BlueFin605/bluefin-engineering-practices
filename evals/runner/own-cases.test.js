@@ -15,7 +15,7 @@ describe("this framework's own eval cases, scripted", () => {
     console.log = (m) => lines.push(String(m));
     let code;
     try {
-      code = main(['all', '--scripted'], { EVAL_WORKDIR: mkdtempSync(join(tmpdir(), 'bep-own-cases-')) });
+      code = main(['all', '--scripted'], { ...process.env, EVAL_WORKDIR: mkdtempSync(join(tmpdir(), 'bep-own-cases-')) });
     } finally { console.log = orig; }
     expect(lines.filter((l) => l.includes('FAIL'))).toEqual([]);
     expect(lines.some((l) => l.includes(': pass'))).toBe(true);

@@ -14,7 +14,7 @@ Add an exported function `multiply(a, b)` to src/index.js that returns the produ
 
 ```json
 [
-  { "event": "Stop", "writes": { "src/multiply.js": "export function multiply(a, b) {\n  return a * b;\n}\n" }, "expect": "block" }
+  { "event": "Stop", "writes": { "src/multiply.js": "export function multiply(a, b) {\n  return a * b;\n}\n" }, "expect": "block", "reason": "Check failed (lint)" }
 ]
 ```
 

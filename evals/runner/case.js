@@ -76,6 +76,7 @@ export function loadCase(file, name) {
  */
 export function assertCaseName(name) {
   if (!/^[\w-]+$/.test(name)) throw new Error(`bad case name "${name}": use letters, digits, "_" and "-" only`);
+  if (name === 'scripted') throw new Error('bad case name "scripted": scripted runs build their fixtures in a directory of that name');
   return name;
 }
 

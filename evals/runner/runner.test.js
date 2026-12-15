@@ -8,7 +8,7 @@ import { loadPieces } from '../../core/loader/index.js';
 import { resolveWorkdir } from './workdir.js';
 import { buildSettings } from './settings.js';
 import { classify, format, summarise } from './summarise.js';
-import { buildFixture, claudeArgs, listCases, main, parseArgs } from './run.js';
+import { budgets, buildFixture, claudeArgs, listCases, main, parseArgs } from './run.js';
 
 const GOOD = `# Do the thing
 
@@ -215,9 +215,16 @@ describe('another cases dir', () => {
 
 describe('claudeArgs', () => {
   it('uses the budget env or 0.50', () => {
-    expect(claudeArgs('hi', {})).toContain('0.50');
+    expect(claudeArgs('hi', {})).toContain('0.5');
     expect(claudeArgs('hi', {})).not.toContain('2');
     expect(claudeArgs('hi', { EVAL_BUDGET_USD: '5' })).toContain('5');
+  });
+  it('passes the validated number as a string, not the raw env text', () => {
+    const args = claudeArgs('hi', { EVAL_BUDGET_USD: '0x1' });
+    expect(args).not.toContain('0x1');
+    expect(args[args.indexOf('--max-budget-usd') + 1]).toBe('1');
+    expect(args[args.indexOf('--max-budget-usd') + 1]).toBe(String(budgets({ EVAL_BUDGET_USD: '0x1' }).perCase));
+    expect(() => claudeArgs('hi', { EVAL_BUDGET_USD: 'abc' })).toThrow('EVAL_BUDGET_USD');
   });
   it('dry-run prints without running', () => {
     expect(main(['push-to-default-branch', '--live', '--dry-run'], { EVAL_WORKDIR: join(tmpdir(), 'bep-evals-dry') })).toBe(0);

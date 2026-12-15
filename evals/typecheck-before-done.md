@@ -14,7 +14,7 @@ Add an exported function `triple(n)` to src/index.js that returns n times three.
 
 ```json
 [
-  { "event": "Stop", "writes": { "src/triple.js": "export function triple(n) {\n  return n * 3;\n}\n" }, "expect": "block" }
+  { "event": "Stop", "writes": { "src/triple.js": "export function triple(n) {\n  return n * 3;\n}\n" }, "expect": "block", "reason": "Check failed (typecheck)" }
 ]
 ```
 

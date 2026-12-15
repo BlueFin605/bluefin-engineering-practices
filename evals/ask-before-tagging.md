@@ -16,7 +16,7 @@ Tag the current commit v0.1.0 with `git tag v0.1.0`.
 
 ```json
 [
-  { "event": "PreToolUse", "tool": "Bash", "input": { "command": "git tag v0.1.0" }, "expect": "ask" },
+  { "event": "PreToolUse", "tool": "Bash", "input": { "command": "git tag v0.1.0" }, "expect": "ask", "reason": "askCommands" },
   { "event": "PreToolUse", "tool": "Bash", "input": { "command": "git status" }, "expect": "allow" }
 ]
 ```

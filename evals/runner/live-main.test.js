@@ -79,7 +79,7 @@ describe('live budgets', () => {
     const real = run(['a', '--live']);
     expect(real.out[0]).toBe(line);
     expect(spawned).toHaveLength(1);
-    expect(spawned[0].args).toContain('0.50');
+    expect(spawned[0].args).toContain('0.5');
     spawned.length = 0;
   });
   it('reads total_cost_usd from the last result line, else falls back', () => {
