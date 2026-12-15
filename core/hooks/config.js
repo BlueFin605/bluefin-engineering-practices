@@ -26,6 +26,7 @@ import { loadRepoInitiatives } from './initiative.js';
  * @property {Partial<StatusNames>|undefined} statuses Tracker status names that differ from the defaults (BEP_CONFIG `statuses`: `backlog`, `ready`, `waitingForHuman`); read them with `statusNames`.
  * @property {string[]|undefined} protectedBranches Branch names never committed to directly (BEP_CONFIG `protectedBranches`); read it with `protectedBranches()`.
  * @property {string[]|undefined} humanOnlyCommands Extra command prefixes only the human may run (BEP_CONFIG `humanOnlyCommands`: a list of strings such as `"npm run deploy"`); read it with `humanOnlyCommands()`.
+ * @property {string[]|undefined} askCommands Command prefixes that ask the human for approval instead of running unprompted (BEP_CONFIG `askCommands`: same shape and matching as `humanOnlyCommands`; no built-ins); read it with `askCommands()`.
  * @property {string[]} configWarnings Bad BEP_CONFIG values that were ignored (the defaults apply); shown to the human once.
  */
 
@@ -134,10 +135,18 @@ export const DEFAULT_HUMAN_ONLY_COMMANDS = Object.freeze(['gh pr merge', 'gh wor
 export const humanOnlyCommands = (config) => [...DEFAULT_HUMAN_ONLY_COMMANDS, ...(config?.humanOnlyCommands ?? [])].map((c) => c.trim().split(/\s+/));
 
 /**
+ * The ask command prefixes in force: those configured (there are no built-in ones), each as a list of words.
+ * Same shape and matching as `humanOnlyCommands`; a match asks the human instead of denying.
+ * @param {{askCommands?: string[]}|undefined} config Hook config or handler context.
+ * @returns {string[][]}
+ */
+export const askCommands = (config) => (config?.askCommands ?? []).map((c) => c.trim().split(/\s+/));
+
+/**
  * Validate the `statuses` and `protectedBranches` BEP_CONFIG keys. Bad values never throw: they are
  * left out (the defaults apply) and described in `warnings`.
  * @param {Record<string, unknown>} file
- * @returns {{trailerKey: string|undefined, statuses: Partial<StatusNames>|undefined, protectedBranches: string[]|undefined, humanOnlyCommands: string[]|undefined, warnings: string[]}}
+ * @returns {{trailerKey: string|undefined, statuses: Partial<StatusNames>|undefined, protectedBranches: string[]|undefined, humanOnlyCommands: string[]|undefined, askCommands: string[]|undefined, warnings: string[]}}
  */
 function resolveNames(file) {
   /** @type {string[]} */
@@ -169,13 +178,19 @@ function resolveNames(file) {
     if (Array.isArray(h) && h.every((x) => typeof x === 'string' && x.trim())) humanOnly = /** @type {string[]} */ (h);
     else warnings.push('BEP_CONFIG "humanOnlyCommands" must be a list of non-empty strings such as "npm run deploy"; only the built-in human-only commands apply');
   }
+  let ask;
+  const a = file.askCommands;
+  if (a !== undefined) {
+    if (Array.isArray(a) && a.every((x) => typeof x === 'string' && x.trim())) ask = /** @type {string[]} */ (a);
+    else warnings.push('BEP_CONFIG "askCommands" must be a list of non-empty strings such as "cdk deploy"; no command asks for approval');
+  }
   let trailer;
   const t = file.trailerKey;
   if (t !== undefined) {
     if (typeof t === 'string' && TRAILER_KEY.test(t)) trailer = t;
     else warnings.push(`BEP_CONFIG "trailerKey" must be a trailer key (letters, digits and hyphens, starting with a letter); using "${DEFAULT_TRAILER_KEY}"`);
   }
-  return { trailerKey: trailer, statuses: Object.keys(found).length > 0 ? found : undefined, protectedBranches: branches, humanOnlyCommands: humanOnly, warnings };
+  return { trailerKey: trailer, statuses: Object.keys(found).length > 0 ? found : undefined, protectedBranches: branches, humanOnlyCommands: humanOnly, askCommands: ask, warnings };
 }
 
 /**
@@ -271,6 +286,7 @@ export function parseConfig(argv, env, cwd) {
     statuses: names.statuses,
     protectedBranches: names.protectedBranches,
     humanOnlyCommands: names.humanOnlyCommands,
+    askCommands: names.askCommands,
     prSize: prSize.prSize,
     configWarnings: [...names.warnings, ...prSize.warnings],
     jira: jiraResolved.jira,

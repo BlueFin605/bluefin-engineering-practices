@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_PR_SIZE_EXCLUDE } from '../gates/pr-size.js';
-import { DEFAULT_PROTECTED_BRANCHES, DEFAULT_STATUSES, humanOnlyCommands, parseConfig, prSizeSettings, protectedBranches, statusNames, trailerKey } from './config.js';
+import { askCommands, DEFAULT_PROTECTED_BRANCHES, DEFAULT_STATUSES, humanOnlyCommands, parseConfig, prSizeSettings, protectedBranches, statusNames, trailerKey } from './config.js';
 
 let dir;
 beforeEach(() => {
@@ -144,5 +144,25 @@ describe('parseConfig prSize', () => {
     expect(prSizeSettings(c)).toEqual({ limit: 400, exclude: [...DEFAULT_PR_SIZE_EXCLUDE], exceptionLabel: 'size-exception' });
     expect(c.configWarnings).toHaveLength(3);
     expect(withFile({ prSize: 'x' }).configWarnings).toHaveLength(1);
+  });
+});
+
+describe('parseConfig askCommands', () => {
+  it('is absent by default, with no built-in commands', () => {
+    const c = withFile({});
+    expect(c.askCommands).toBeUndefined();
+    expect(askCommands(c)).toEqual([]);
+  });
+  it('reads a valid list', () => {
+    const c = withFile({ askCommands: ['cdk deploy'] });
+    expect(c.configWarnings).toEqual([]);
+    expect(askCommands(c)).toEqual([['cdk', 'deploy']]);
+  });
+  it('is ignored with a warning on a bad value', () => {
+    for (const bad of ['cdk deploy', ['ok', 3], [''], { a: 1 }]) {
+      const c = withFile({ askCommands: bad });
+      expect(c.configWarnings.join(' ')).toContain('askCommands');
+      expect(askCommands(c)).toEqual([]);
+    }
   });
 });

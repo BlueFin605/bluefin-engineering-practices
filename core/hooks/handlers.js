@@ -28,8 +28,8 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * Result of handling one event.
  *
  * @typedef {object} HandlerResult
- * @property {'allow'|'block'|'deferred'} decision
- * @property {string} [reason] Shown to the agent when blocking.
+ * @property {'allow'|'block'|'deferred'|'ask'} decision `ask` (PreToolUse events only) has the human approve the call; deny beats ask, ask beats allow.
+ * @property {string} [reason] Shown to the agent when blocking, or to the human when asking.
  * @property {string} [additionalContext] Guidance injected into the agent's context.
  * @property {unknown[]} [checks] Check results, logged.
  * @property {number} [tokens]
@@ -68,6 +68,7 @@ const CHECKLIST_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', '..',
  * @property {Partial<import('./config.js').StatusNames>} [statuses] Tracker status names that differ from the defaults.
  * @property {string[]} [protectedBranches] Protected branch names (default `master`, `main`).
  * @property {string[]} [humanOnlyCommands] Extra command prefixes only the human may run.
+ * @property {string[]} [askCommands] Command prefixes that ask the human for approval.
  * @property {number} [checkTimeoutMs] Per-check timeout for the Definition-of-Done gate.
  * @property {() => import('../loader/index.js').Piece[]} getPieces Pieces from the configured pack and profile (loaded lazily, once).
  */

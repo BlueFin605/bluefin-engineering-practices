@@ -41,6 +41,7 @@ import { rmSync } from 'node:fs';
  * @property {Partial<import('./config.js').StatusNames>} [statuses] Tracker status names that differ from the defaults.
  * @property {string[]} [protectedBranches] Protected branch names (default `master`, `main`).
  * @property {string[]} [humanOnlyCommands] Extra command prefixes only the human may run.
+ * @property {string[]} [askCommands] Command prefixes that ask the human for approval.
  * @property {string[]} [configWarnings] Bad config values that were ignored; shown once.
  * @property {Array<string|Adapter>} [adapters] Module paths (absolute) or adapter objects, after the core adapter.
  * @property {Record<string, (ctx: import('./handlers.js').HandlerContext) => HandlerResult | Promise<HandlerResult>>} [handlers] Overrides on top of the defaults.
@@ -53,17 +54,20 @@ import { rmSync } from 'node:fs';
  */
 
 /**
- * Combine handler results: any block wins (reasons joined), contexts and system messages concatenated.
+ * Combine handler results: any block wins (reasons joined); otherwise any ask wins (reasons joined); otherwise allow.
+ * Contexts and system messages are concatenated.
  * @param {HandlerResult[]} results
- * @returns {{decision: 'allow'|'block', reason?: string, additionalContext?: string, systemMessage?: string}}
+ * @returns {{decision: 'allow'|'block'|'ask', reason?: string, additionalContext?: string, systemMessage?: string}}
  */
 export function mergeResults(results) {
   const blocks = results.filter((r) => r.decision === 'block');
   const contexts = results.map((r) => r.additionalContext).filter(Boolean);
   const messages = results.map((r) => r.systemMessage).filter(Boolean);
-  /** @type {{decision: 'allow'|'block', reason?: string, additionalContext?: string, systemMessage?: string}} */
-  const merged = { decision: blocks.length > 0 ? 'block' : 'allow' };
+  const asks = results.filter((r) => r.decision === 'ask');
+  /** @type {{decision: 'allow'|'block'|'ask', reason?: string, additionalContext?: string, systemMessage?: string}} */
+  const merged = { decision: blocks.length > 0 ? 'block' : asks.length > 0 ? 'ask' : 'allow' };
   if (blocks.length > 0) merged.reason = blocks.map((r) => r.reason ?? 'blocked').join('\n\n');
+  else if (asks.length > 0) merged.reason = asks.map((r) => r.reason ?? 'needs your approval').join('\n\n');
   if (contexts.length > 0) merged.additionalContext = contexts.join('\n\n');
   if (messages.length > 0) merged.systemMessage = messages.join('\n');
   return merged;
@@ -81,6 +85,9 @@ export function buildResponse(hookType, merged) {
   const message = merged.systemMessage ? { systemMessage: merged.systemMessage } : {};
   if (merged.decision === 'block' && hookType === 'PreToolUse') {
     return { hookSpecificOutput: { hookEventName: hookType, permissionDecision: 'deny', permissionDecisionReason: merged.reason }, ...message };
+  }
+  if (merged.decision === 'ask' && hookType === 'PreToolUse') {
+    return { hookSpecificOutput: { hookEventName: hookType, permissionDecision: 'ask', permissionDecisionReason: merged.reason }, ...message };
   }
   if (merged.decision === 'block') return { decision: 'block', reason: merged.reason, ...message };
   if ((hookType === 'PostToolUse' || hookType === 'SessionStart') && merged.additionalContext) {
@@ -284,7 +291,7 @@ export async function runHook(hookType, payload, config = {}) {
     let result;
     const handler = handlers[event];
     try {
-      result = await (handler ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, prSize: config.prSize, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands });
+      result = await (handler ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, prSize: config.prSize, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands, askCommands: config.askCommands });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
       result = { decision: 'allow', escalation: `handler error: ${err.message}` };
@@ -299,7 +306,7 @@ export async function runHook(hookType, payload, config = {}) {
     // Plan events carry their plan's own initiative; others take each repo's branch-mapped or active one.
     const given = [...new Set((result.initiatives ?? []).filter((n) => typeof n === 'string' && n))];
     const initiatives = given.length > 0 ? given : [...new Set((named.length > 0 ? named : [repo]).map((n) => initiativeOfRepo(config.repos, n, { cwd, projectDir: config.projectDir })).filter((n) => n !== undefined))];
-    const why = result.decision === 'block' ? (result.reason ?? result.escalation) : result.escalation;
+    const why = result.decision === 'block' || result.decision === 'ask' ? (result.reason ?? result.escalation) : result.escalation;
     // Every shell call raises action.requested: an allow that checked nothing and escalated nothing is not worth a log line.
     const quiet = event === 'action.requested' && result.decision === 'allow' && !(result.checks?.length) && result.escalation === undefined;
     if (!quiet) log({

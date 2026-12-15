@@ -18,7 +18,7 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {string} event
  * @property {string} [repo]
  * @property {string[]} [repos] Every repo the event concerned; when present it replaces `repo`.
- * @property {'allow'|'block'|'deferred'} [decision]
+ * @property {'allow'|'block'|'deferred'|'ask'} [decision]
  * @property {number} [durationMs]
  * @property {number} [tokens]
  * @property {number} [costUsd]
@@ -51,6 +51,7 @@ const USAGE = 'usage: node core/log-summary.js --log <file> [--since <ISO date>]
  * @property {number} truePositives Blocks tagged `tp`.
  * @property {number} untaggedBlocks Blocks with no tag.
  * @property {number} deferred Lines whose decision was `deferred`.
+ * @property {number} asks Lines whose decision was `ask`.
  * @property {number} blockRate Fraction from 0 to 1.
  * @property {number} escalations
  * @property {number|null} meanMs Mean of `durationMs`.
@@ -223,6 +224,7 @@ function aggregate(key, entries, verdicts) {
   const falsePositives = blockEntries.filter((e) => verdictOf(e) === 'fp').length;
   const truePositives = blockEntries.filter((e) => verdictOf(e) === 'tp').length;
   const deferred = entries.filter((e) => e.decision === 'deferred').length;
+  const asks = entries.filter((e) => e.decision === 'ask').length;
   const escalations = entries.filter((e) => present(e.escalation) !== null).length;
   const durations = entries.map((e) => finite(e.durationMs)).filter((v) => v !== null);
   const tokens = entries.map((e) => finite(e.tokens)).filter((v) => v !== null);
@@ -237,6 +239,7 @@ function aggregate(key, entries, verdicts) {
     truePositives,
     untaggedBlocks: blocks - falsePositives - truePositives,
     deferred,
+    asks,
     blockRate: count === 0 ? 0 : blocks / count,
     escalations,
     meanMs: durations.length === 0 ? null : sum(durations) / durations.length,

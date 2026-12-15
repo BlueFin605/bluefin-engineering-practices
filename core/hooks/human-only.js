@@ -1,4 +1,4 @@
-import { humanOnlyCommands, protectedBranches } from './config.js';
+import { askCommands, humanOnlyCommands, protectedBranches } from './config.js';
 
 /** A `gh api` path that triggers a workflow or event dispatch, with or without a trailing slash or query string. */
 const DISPATCHES = /\/dispatches\/?(?:\?.*)?$/;
@@ -71,6 +71,17 @@ export function humanOnlyMatch(rawTokens, prefixes, protectedNames = ['master', 
 }
 
 /**
+ * The configured ask prefix a parsed command starts with, if any (same matching as the configured human-only prefixes).
+ * @param {string[]} rawTokens
+ * @param {string[][]} prefixes
+ * @returns {string|undefined}
+ */
+export function askMatch(rawTokens, prefixes) {
+  const tokens = withoutGhFlags(rawTokens);
+  return prefixes.find((p) => p.every((word, i) => tokens[i] === word))?.join(' ');
+}
+
+/**
  * @param {import('./handlers.js').HandlerContext} ctx
  * @returns {import('./handlers.js').HandlerResult}
  */
@@ -106,6 +117,12 @@ function check(ctx) {
         checks: [{ name: 'human-only-action', command: hit }],
       };
     }
+  }
+  const asking = askCommands(ctx);
+  for (const c of commands) {
+    const tokens = Array.isArray(c?.tokens) ? c.tokens.filter((/** @type {unknown} */ t) => typeof t === 'string') : [];
+    const hit = askMatch(tokens, asking);
+    if (hit) return { decision: 'ask', reason: `${hit} needs your approval (askCommands)`, checks: [{ name: 'ask-command', command: hit }] };
   }
   return { decision: 'allow' };
 }

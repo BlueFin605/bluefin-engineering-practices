@@ -116,4 +116,10 @@ Two further hook types track background subagents so the Stop gate does not blam
 - On the main agent's `Stop`, files whose last editor is a still-running subagent are not gated. Their checks still run, for information: a failure there gives decision `deferred`, an allow with a `systemMessage` naming the subagent and the failing output. Failures in the agent's own files (and in files of subagents that already stopped) block as before, and then the deferred files are not mentioned.
 - A subagent with no stop event in 6 hours stops counting as running, so a crash cannot defer failures forever.
 
-Log decisions are `allow`, `block` and `deferred`; `log-summary.js` counts `deferred` per group in its JSON (`deferred` field).
+Log decisions are `allow`, `block`, `deferred` and `ask`; `log-summary.js` counts `deferred` and `ask` per group in its JSON (`deferred` and `asks` fields).
+
+## The `ask` decision
+
+A handler or check on `action.requested` or `push.requested` (the `PreToolUse` events) may return `decision: 'ask'` with a `reason`. `core/hooks/run.js` sends it as `hookSpecificOutput.permissionDecision: 'ask'` with that reason, so Claude Code stops and has the human approve the call. Results are merged with deny over ask over allow: any block wins and only its reasons are shown; otherwise any ask wins and several asks join their reasons with a blank line. On any other hook an `ask` is treated as an allow. The log line records decision `ask` with the reason.
+
+Config `askCommands` (a list of strings, no built-in defaults) has the same shape and matching as `humanOnlyCommands`: each entry is the leading words of a command, matched against the parsed command described under `action.requested` (wrappers, `bash -c`, PowerShell and substitutions are unwrapped the same way). A match asks with the reason `<pattern> needs your approval (askCommands)`. A command that is human-only, computed or hidden is denied first, so a deny anywhere in the command line wins over an ask. A value that is not a list of non-empty strings is ignored with a warning.
