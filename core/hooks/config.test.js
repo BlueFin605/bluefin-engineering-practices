@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_PROTECTED_BRANCHES, DEFAULT_STATUSES, humanOnlyCommands, parseConfig, protectedBranches, statusNames, trailerKey } from './config.js';
+import { DEFAULT_PR_SIZE_EXCLUDE } from '../gates/pr-size.js';
+import { askCommands, DEFAULT_PROTECTED_BRANCHES, DEFAULT_STATUSES, humanOnlyCommands, parseConfig, prSizeSettings, protectedBranches, statusNames, trailerKey } from './config.js';
 
 let dir;
 beforeEach(() => {
@@ -126,6 +127,42 @@ describe('parseConfig trailerKey', () => {
       const c = withFile({ trailerKey: bad });
       expect(c.configWarnings.join(' ')).toContain('trailerKey');
       expect(trailerKey(c)).toBe('Kanban');
+    }
+  });
+});
+
+describe('parseConfig prSize', () => {
+  it('reads limit, exclude and exceptionLabel, defaulting what is missing', () => {
+    expect(prSizeSettings(withFile({}))).toEqual({ limit: 400, exclude: [...DEFAULT_PR_SIZE_EXCLUDE], exceptionLabel: 'size-exception' });
+    const c = withFile({ prSize: { limit: 250, exclude: ['gen/**'], exceptionLabel: 'big-ok' } });
+    expect(prSizeSettings(c)).toEqual({ limit: 250, exclude: ['gen/**'], exceptionLabel: 'big-ok' });
+    expect(c.configWarnings).toEqual([]);
+  });
+
+  it('ignores bad values with a warning', () => {
+    const c = withFile({ prSize: { limit: 0, exclude: [1], exceptionLabel: '' } });
+    expect(prSizeSettings(c)).toEqual({ limit: 400, exclude: [...DEFAULT_PR_SIZE_EXCLUDE], exceptionLabel: 'size-exception' });
+    expect(c.configWarnings).toHaveLength(3);
+    expect(withFile({ prSize: 'x' }).configWarnings).toHaveLength(1);
+  });
+});
+
+describe('parseConfig askCommands', () => {
+  it('is absent by default, with no built-in commands', () => {
+    const c = withFile({});
+    expect(c.askCommands).toBeUndefined();
+    expect(askCommands(c)).toEqual([]);
+  });
+  it('reads a valid list', () => {
+    const c = withFile({ askCommands: ['cdk deploy'] });
+    expect(c.configWarnings).toEqual([]);
+    expect(askCommands(c)).toEqual([['cdk', 'deploy']]);
+  });
+  it('is ignored with a warning on a bad value', () => {
+    for (const bad of ['cdk deploy', ['ok', 3], [''], { a: 1 }]) {
+      const c = withFile({ askCommands: bad });
+      expect(c.configWarnings.join(' ')).toContain('askCommands');
+      expect(askCommands(c)).toEqual([]);
     }
   });
 });

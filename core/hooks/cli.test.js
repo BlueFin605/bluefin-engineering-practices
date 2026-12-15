@@ -50,4 +50,12 @@ describe('missing --jira-config', () => {
     expect(r.stderr).toContain('failed open');
     expect(JSON.parse(r.stdout).systemMessage).toContain('unknown option');
   });
+
+  it('a PreToolUse failure asks instead of allowing', () => {
+    const r = spawnSync(process.execPath, [stop.replace('stop.js', 'pre-tool-use.js'), '--bogus'], { input: '{}', encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    const out = JSON.parse(r.stdout);
+    expect(out.hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'ask' });
+    expect(out.hookSpecificOutput.permissionDecisionReason).toContain('unknown option');
+  });
 });

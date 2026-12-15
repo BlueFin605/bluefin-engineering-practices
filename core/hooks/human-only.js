@@ -1,4 +1,5 @@
-import { humanOnlyCommands, protectedBranches } from './config.js';
+import { variants } from './command-normalise.js';
+import { askCommands, humanOnlyCommands, protectedBranches } from './config.js';
 
 /** A `gh api` path that triggers a workflow or event dispatch, with or without a trailing slash or query string. */
 const DISPATCHES = /\/dispatches\/?(?:\?.*)?$/;
@@ -14,6 +15,12 @@ const REF_HEAD = /\/git\/refs\/heads\/([^?]+?)\/?(?:\?.*)?$/;
 const GRAPHQL_MERGE = /mergePullRequest|enablePullRequestAutoMerge/i;
 /** `gh` global flags that take the next word as their value. */
 const GH_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname']);
+/** Does hidden text contain the prefix's words in order, separated by whitespace, quotes or other punctuation? @param {string} text @param {string[]} prefix */
+const hiddenMentions = (text, prefix) => {
+  const esc = (/** @type {string} */ w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const gap = '[\\s"\'`,;]+';
+  return new RegExp('(?:^|[^\\w.-])' + prefix.map(esc).join(gap) + '(?![\\w.-])', 'i').test(text);
+};
 /** Command text cut to fit a denial reason. */
 const short = (/** @type {string} */ t) => (t.length > 80 ? `${t.slice(0, 77)}...` : t);
 /** Hidden text that mentions gh, or git with push, is refused: it would run unchecked. */
@@ -55,6 +62,20 @@ function ghApiWrites(rest) {
  * @returns {string|undefined} The matched command, for the denial reason.
  */
 export function humanOnlyMatch(rawTokens, prefixes, protectedNames = ['master', 'main']) {
+  for (const v of variants(rawTokens, prefixes)) {
+    const hit = humanOnlyOne(v, prefixes, protectedNames);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/**
+ * @param {string[]} rawTokens One reading of the command.
+ * @param {string[][]} prefixes
+ * @param {string[]} protectedNames
+ * @returns {string|undefined}
+ */
+function humanOnlyOne(rawTokens, prefixes, protectedNames) {
   const tokens = withoutGhFlags(rawTokens);
   if (tokens[0] === 'gh' && tokens[1] === 'api') {
     const rest = tokens.slice(2);
@@ -68,6 +89,21 @@ export function humanOnlyMatch(rawTokens, prefixes, protectedNames = ['master', 
   }
   const hit = prefixes.find((p) => p.every((word, i) => tokens[i] === word));
   return hit?.join(' ');
+}
+
+/**
+ * The configured ask prefix a parsed command starts with, if any (same matching as the configured human-only prefixes).
+ * @param {string[]} rawTokens
+ * @param {string[][]} prefixes
+ * @returns {string|undefined}
+ */
+export function askMatch(rawTokens, prefixes) {
+  for (const v of variants(rawTokens, prefixes)) {
+    const tokens = withoutGhFlags(v);
+    const hit = prefixes.find((p) => p.every((word, i) => tokens[i] === word));
+    if (hit) return hit.join(' ');
+  }
+  return undefined;
 }
 
 /**
@@ -95,6 +131,9 @@ function check(ctx) {
   }
   const commands = Array.isArray(ctx.data.commands) ? ctx.data.commands : [];
   const prefixes = humanOnlyCommands(ctx);
+  // Hidden text is not parsed, so a configured ask prefix inside it cannot be told from a real command: ask.
+  const asking = askCommands(ctx);
+  const hiddenAsk = strings(ctx.data.hidden).map((h) => ({ h, hit: asking.find((p) => hiddenMentions(h, p)) })).find((x) => x.hit);
   for (const c of commands) {
     const tokens = Array.isArray(c?.tokens) ? c.tokens.filter((/** @type {unknown} */ t) => typeof t === 'string') : [];
     const hit = humanOnlyMatch(tokens, prefixes, protectedBranches(ctx));
@@ -106,6 +145,15 @@ function check(ctx) {
         checks: [{ name: 'human-only-action', command: hit }],
       };
     }
+  }
+  for (const c of commands) {
+    const tokens = Array.isArray(c?.tokens) ? c.tokens.filter((/** @type {unknown} */ t) => typeof t === 'string') : [];
+    const hit = askMatch(tokens, asking);
+    if (hit) return { decision: 'ask', reason: `${hit} needs your approval (askCommands)`, checks: [{ name: 'ask-command', command: hit }] };
+  }
+  if (hiddenAsk?.hit) {
+    const hit = hiddenAsk.hit.join(' ');
+    return { decision: 'ask', reason: `${hit} needs your approval (askCommands): it appears in \`${short(hiddenAsk.h)}\`, inside eval, Invoke-Expression or Start-Process, which the guard cannot check.`, checks: [{ name: 'ask-command', command: hit, hidden: true }] };
   }
   return { decision: 'allow' };
 }

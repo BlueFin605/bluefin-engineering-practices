@@ -80,24 +80,29 @@ describe('push guard decisions', () => {
     expect((await run('git push origin feature/x', gh('[]'))).output).toBeNull();
     expect((await run('git push origin feature/x', gh(JSON.stringify([{ number: 2, state: 'CLOSED' }])))).output).toBeNull();
   });
-  it('fails open, with a message, when gh fails', async () => {
+  it('asks, with a reason, when gh fails', async () => {
     const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
       const { output } = await run('git push origin feature/x', gh(() => { throw new Error('gh: command not found'); }));
-      expect(output.hookSpecificOutput).toBeUndefined();
-      expect(output.systemMessage).toMatch(/gh: command not found/);
-      expect(spy.mock.calls.join('')).toMatch(/failed open/);
+      expect(output.hookSpecificOutput.permissionDecision).toBe('ask');
+      expect(output.hookSpecificOutput.permissionDecisionReason).toMatch(/could not check whether this branch's PR already merged \(gh: command not found\)/);
+      expect(spy.mock.calls.join('')).toMatch(/could not run, asking/);
     } finally {
       spy.mockRestore();
     }
   });
-  it('fails open on unparseable gh output', async () => {
+  it('asks on unparseable gh output', async () => {
     const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
-      expect((await run('git push origin feature/x', gh('not json'))).output.systemMessage).toBeDefined();
+      expect((await run('git push origin feature/x', gh('not json'))).output.hookSpecificOutput.permissionDecision).toBe('ask');
     } finally {
       spy.mockRestore();
     }
+  });
+  it('asks when the push command could not be read', async () => {
+    const { output } = await runHook('PreToolUse', pre('git push origin feature/x'), { adapters: [{ mapEvents: () => [{ event: 'push.requested', data: { repoDir: CWD, refs: [], parseError: 'bad quote' } }] }], exec: gh('[]'), git: git(), log: undefined, projectDir: CWD });
+    expect(output.hookSpecificOutput.permissionDecision).toBe('ask');
+    expect(output.hookSpecificOutput.permissionDecisionReason).toMatch(/bad quote/);
   });
   it('does not call gh for a command that is not a push', async () => {
     const exec = gh('[]');

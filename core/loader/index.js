@@ -10,11 +10,14 @@ import { parse as parseYaml } from 'yaml';
  * @typedef {object} Piece
  * @property {string} id Unique piece id.
  * @property {string[]} events Events the piece applies to (e.g. `task.closing`). Never empty.
+ * @property {string[]} [ignore] Globs excluded from `paths` (picomatch `ignore`), e.g. deliberately failing fixtures.
  * @property {string[]} paths Glob patterns matched against repo-relative, forward-slash
  *   changed-file paths. Empty array means the piece applies regardless of changed files.
  * @property {string|undefined} check Optional shell command run by the gate.
  * @property {string} body Guidance text: the text loaded from `source` (if any) followed by the piece's own
  *   markdown after the frontmatter, trimmed. After `loadPieces` this is the resolved text every consumer uses.
+ * @property {string} [why] One sentence: what goes wrong without the rule. Shown as a "Why:" line when its check fails.
+ * @property {string} [origin] Where the rule came from: an incident, ADR, ticket key or doc. Not `source`, which loads text.
  * @property {string} [source] Raw `source: <path>[#<heading>]` frontmatter value, when set.
  * @property {string} file Path of the source file (as discovered from the dir passed to loadPieces).
  */
@@ -72,18 +75,29 @@ export function parsePiece(text, file) {
   if (fm.paths !== undefined && !isStringArray(fm.paths)) {
     throw fail('"paths" must be a list of glob strings');
   }
+  if (fm.ignore !== undefined && !isStringArray(fm.ignore)) {
+    throw fail('"ignore" must be a list of glob strings');
+  }
   if (fm.check !== undefined && (typeof fm.check !== 'string' || fm.check.trim() === '')) {
     throw fail('"check" must be a non-empty string');
   }
   if (fm.source !== undefined && (typeof fm.source !== 'string' || fm.source.split('#')[0].trim() === '')) {
     throw fail('"source" must be a string of the form <path>[#<heading>]');
   }
+  for (const key of ['why', 'origin']) {
+    if (fm[key] !== undefined && (typeof fm[key] !== 'string' || fm[key].trim() === '')) {
+      throw fail(`"${key}" must be a non-empty string`);
+    }
+  }
   return {
     id: fm.id.trim(),
     events: fm.events,
     paths: fm.paths ?? [],
+    ignore: fm.ignore ?? [],
     check: fm.check,
     body: (m[2] ?? '').trim(),
+    ...(fm.why !== undefined && { why: fm.why.trim() }),
+    ...(fm.origin !== undefined && { origin: fm.origin.trim() }),
     ...(fm.source !== undefined && { source: fm.source.trim() }),
     file,
   };
@@ -226,6 +240,9 @@ export function loadPieces(dirs, { projectDir = process.cwd(), onWarning = (m) =
         throw new Error(`Duplicate piece id "${piece.id}" in ${file} (already defined in ${seen.get(piece.id)})`);
       }
       seen.set(piece.id, file);
+      if (piece.check && piece.why === undefined) {
+        onWarning(`piece "${piece.id}" has a check but no "why:"; say what goes wrong without it`);
+      }
       if (piece.source !== undefined) {
         const sourced = resolveSource(piece, root, cache, onWarning);
         if (sourced !== undefined) piece.body = [sourced, piece.body].filter(Boolean).join('\n\n');
@@ -247,8 +264,8 @@ export function selectPieces(pieces, { event, changedFiles = [] }) {
   const files = changedFiles.map(normalizePath);
   return pieces.filter((p) => {
     if (!p.events.includes(event)) return false;
-    if (p.paths.length === 0) return true;
-    const isMatch = picomatch(p.paths, { dot: true });
+    if (p.paths.length === 0 && (p.ignore ?? []).length === 0) return true;
+    const isMatch = pathMatcher(p);
     return files.some((f) => isMatch(f));
   });
 }
@@ -262,9 +279,20 @@ export function selectPieces(pieces, { event, changedFiles = [] }) {
  */
 export function matchFiles(piece, changedFiles) {
   const files = changedFiles.map(normalizePath);
-  if (piece.paths.length === 0) return files;
-  const isMatch = picomatch(piece.paths, { dot: true });
+  if (piece.paths.length === 0 && (piece.ignore ?? []).length === 0) return files;
+  const isMatch = pathMatcher(piece);
   return files.filter((f) => isMatch(f));
+}
+
+/**
+ * Matcher for a piece's `paths` minus its `ignore` globs. No `paths` means every file.
+ * @param {Piece} piece
+ * @returns {(file: string) => boolean}
+ */
+function pathMatcher(piece) {
+  const ignore = piece.ignore ?? [];
+  const opts = { dot: true, ...(ignore.length > 0 && { ignore }) };
+  return picomatch(piece.paths.length > 0 ? piece.paths : ['**'], opts);
 }
 
 /**

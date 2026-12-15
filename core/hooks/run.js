@@ -34,12 +34,14 @@ import { rmSync } from 'node:fs';
  * @property {(ms: number) => void} [sleep] Blocking pause between `gh` retries (tests inject a no-op; defaults to a real sleep).
  * @property {import('./core-adapter.js').Exec} [exec] Synchronous `gh` runner for pr.changed detection and review (tests; defaults to execFileSync).
  * @property {number} [prDiffLimit] Characters of PR diff sent to the reviewer.
+ * @property {import('./config.js').PrSizeConfig} [prSize] pr-size check settings (limit, exclude, exceptionLabel).
  * @property {string} [humanOwner] How plan tickets name the human owner.
  * @property {string} [humanLabel] Jira label for human-owned tasks.
  * @property {string} [trailerKey] Commit trailer key that names the ticket (default `Kanban`).
  * @property {Partial<import('./config.js').StatusNames>} [statuses] Tracker status names that differ from the defaults.
  * @property {string[]} [protectedBranches] Protected branch names (default `master`, `main`).
  * @property {string[]} [humanOnlyCommands] Extra command prefixes only the human may run.
+ * @property {string[]} [askCommands] Command prefixes that ask the human for approval.
  * @property {string[]} [configWarnings] Bad config values that were ignored; shown once.
  * @property {Array<string|Adapter>} [adapters] Module paths (absolute) or adapter objects, after the core adapter.
  * @property {Record<string, (ctx: import('./handlers.js').HandlerContext) => HandlerResult | Promise<HandlerResult>>} [handlers] Overrides on top of the defaults.
@@ -48,21 +50,32 @@ import { rmSync } from 'node:fs';
 /**
  * @typedef {object} HookOutcome
  * @property {object|null} output JSON for stdout, or null for no output.
- * @property {0} exitCode Always 0: infrastructure faults fail open.
+ * @property {0} exitCode Always 0: infrastructure faults fail open (ask, on PreToolUse).
  */
 
 /**
- * Combine handler results: any block wins (reasons joined), contexts and system messages concatenated.
+ * The reason shown when a PreToolUse guard could not run: the human decides whether the call goes ahead unchecked.
+ * @param {string} what
+ */
+export function askUnchecked(what) {
+  return `bep: the guard could not check this call (${what}); approve it only if you know it is safe.`;
+}
+
+/**
+ * Combine handler results: any block wins (reasons joined); otherwise any ask wins (reasons joined); otherwise allow.
+ * Contexts and system messages are concatenated.
  * @param {HandlerResult[]} results
- * @returns {{decision: 'allow'|'block', reason?: string, additionalContext?: string, systemMessage?: string}}
+ * @returns {{decision: 'allow'|'block'|'ask', reason?: string, additionalContext?: string, systemMessage?: string}}
  */
 export function mergeResults(results) {
   const blocks = results.filter((r) => r.decision === 'block');
   const contexts = results.map((r) => r.additionalContext).filter(Boolean);
   const messages = results.map((r) => r.systemMessage).filter(Boolean);
-  /** @type {{decision: 'allow'|'block', reason?: string, additionalContext?: string, systemMessage?: string}} */
-  const merged = { decision: blocks.length > 0 ? 'block' : 'allow' };
+  const asks = results.filter((r) => r.decision === 'ask');
+  /** @type {{decision: 'allow'|'block'|'ask', reason?: string, additionalContext?: string, systemMessage?: string}} */
+  const merged = { decision: blocks.length > 0 ? 'block' : asks.length > 0 ? 'ask' : 'allow' };
   if (blocks.length > 0) merged.reason = blocks.map((r) => r.reason ?? 'blocked').join('\n\n');
+  else if (asks.length > 0) merged.reason = asks.map((r) => r.reason ?? 'needs your approval').join('\n\n');
   if (contexts.length > 0) merged.additionalContext = contexts.join('\n\n');
   if (messages.length > 0) merged.systemMessage = messages.join('\n');
   return merged;
@@ -80,6 +93,9 @@ export function buildResponse(hookType, merged) {
   const message = merged.systemMessage ? { systemMessage: merged.systemMessage } : {};
   if (merged.decision === 'block' && hookType === 'PreToolUse') {
     return { hookSpecificOutput: { hookEventName: hookType, permissionDecision: 'deny', permissionDecisionReason: merged.reason }, ...message };
+  }
+  if (merged.decision === 'ask' && hookType === 'PreToolUse') {
+    return { hookSpecificOutput: { hookEventName: hookType, permissionDecision: 'ask', permissionDecisionReason: merged.reason }, ...message };
   }
   if (merged.decision === 'block') return { decision: 'block', reason: merged.reason, ...message };
   if ((hookType === 'PostToolUse' || hookType === 'SessionStart') && merged.additionalContext) {
@@ -198,7 +214,8 @@ function trackSessionFiles(hookType, payload, ctx, git) {
 /**
  * Run one hook invocation: map the payload to events, dispatch each to its handler,
  * log one line per event, and build the response. Never throws; a fault in a handler
- * or adapter is logged as an escalation and the event allows (fail open).
+ * or adapter is logged as an escalation: on PreToolUse the call asks the human (the guard could not check it);
+ * on every other hook the event allows (fail open).
  * @param {string} hookType `Stop` or `PostToolUse`.
  * @param {Record<string, any>} payload Hook JSON from stdin.
  * @param {RunConfig} [config]
@@ -221,13 +238,17 @@ export async function runHook(hookType, payload, config = {}) {
 
   /** @type {Array<{event: string, data: Record<string, any>}>} */
   const events = [];
-  try {
-    const adapters = [{ mapEvents: coreMapEvents }, ...(await Promise.all((config.adapters ?? []).map(loadAdapter)))];
-    for (const a of adapters) events.push(...a.mapEvents(hookType, payload, { exec: config.exec, projectDir, deadline, sleep: config.sleep }));
-  } catch (err) {
-    process.stderr.write(`bep: adapter error: ${err.message}\n`);
-    log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `adapter error: ${err.message}` });
-    return { output: null, exitCode: 0 };
+  /** Adapters that failed to load or map: the events of the others still run. @type {string[]} */
+  const adapterFaults = [];
+  for (const source of [undefined, ...(config.adapters ?? [])]) {
+    try {
+      const a = source === undefined ? { mapEvents: coreMapEvents } : await loadAdapter(source);
+      events.push(...a.mapEvents(hookType, payload, { exec: config.exec, projectDir, deadline, sleep: config.sleep }));
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`bep: adapter error: ${why}\n`);
+      adapterFaults.push(why);
+    }
   }
 
   const agentCtx = { cwd, projectDir, stateDir, payload };
@@ -267,6 +288,17 @@ export async function runHook(hookType, payload, config = {}) {
   const results = [];
   /** @type {Array<{event: string, data: Record<string, any>, result: HandlerResult}>} */
   const handled = [];
+  // An adapter fault never discards the other adapters' events. On PreToolUse it adds one ask, which
+  // mergeResults ranks below any deny the working adapters produce; elsewhere it is an escalation only.
+  for (const why of adapterFaults) {
+    if (hookType === 'PreToolUse') {
+      const reason = askUnchecked(`adapter error: ${why}`);
+      log({ event: hookType, repo, checks: [], decision: 'ask', durationMs: 0, escalation: `adapter error: ${why}`, reason: truncate(reason, REASON_MAX) });
+      results.push({ decision: 'ask', reason });
+    } else {
+      log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `adapter error: ${why}` });
+    }
+  }
   const notice = jiraProblemNotice(stateDir, config.jiraProblem);
   if (notice) {
     log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `jira config problem: ${config.jiraProblem}` });
@@ -283,10 +315,12 @@ export async function runHook(hookType, payload, config = {}) {
     let result;
     const handler = handlers[event];
     try {
-      result = await (handler ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands });
+      result = await (handler ?? contextHandler)({ event, data, payload, cwd, projectDir, stateDir, scans: hookType === 'Stop' || hookType === 'SessionStart' ? scans : undefined, getPieces, deadline, jira: config.jira, jiraProblem: config.jiraProblem, repos: config.repos, review: config.review, reviewTimeoutMs: config.reviewTimeoutMs, escalateTo: config.escalateTo, git: config.git, checkTimeoutMs: config.checkTimeoutMs, exec: config.exec, sleep: config.sleep, prDiffLimit: config.prDiffLimit, prSize: config.prSize, humanOwner: config.humanOwner, humanLabel: config.humanLabel, trailerKey: config.trailerKey, statuses: config.statuses, protectedBranches: config.protectedBranches, humanOnlyCommands: config.humanOnlyCommands, askCommands: config.askCommands });
     } catch (err) {
       process.stderr.write(`bep: handler error for ${event}: ${err.message}\n`);
-      result = { decision: 'allow', escalation: `handler error: ${err.message}` };
+      result = hookType === 'PreToolUse'
+        ? { decision: 'ask', reason: askUnchecked(`handler error for ${event}: ${err.message}`), escalation: `handler error: ${err.message}` }
+        : { decision: 'allow', escalation: `handler error: ${err.message}` };
     }
     // A registered handler uses only the pieces it needs (usually those with a `check`); the event's
     // text pieces still reach the model on hooks that take context (see guidance.js).
@@ -298,7 +332,7 @@ export async function runHook(hookType, payload, config = {}) {
     // Plan events carry their plan's own initiative; others take each repo's branch-mapped or active one.
     const given = [...new Set((result.initiatives ?? []).filter((n) => typeof n === 'string' && n))];
     const initiatives = given.length > 0 ? given : [...new Set((named.length > 0 ? named : [repo]).map((n) => initiativeOfRepo(config.repos, n, { cwd, projectDir: config.projectDir })).filter((n) => n !== undefined))];
-    const why = result.decision === 'block' ? (result.reason ?? result.escalation) : result.escalation;
+    const why = result.decision === 'block' || result.decision === 'ask' ? (result.reason ?? result.escalation) : result.escalation;
     // Every shell call raises action.requested: an allow that checked nothing and escalated nothing is not worth a log line.
     const quiet = event === 'action.requested' && result.decision === 'allow' && !(result.checks?.length) && result.escalation === undefined;
     if (!quiet) log({

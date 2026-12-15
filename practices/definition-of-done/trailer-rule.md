@@ -1,6 +1,8 @@
 ---
 id: trailer-rule
 events: [task.closing]
+why: "A commit without a ticket key cannot be traced to the work or the reason behind it."
+origin: BEP-105
 ---
 Every commit made in a session names its ticket in a trailer.
 

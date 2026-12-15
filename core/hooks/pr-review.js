@@ -7,6 +7,7 @@ import { runChecks } from '../gates/index.js';
 import { renderContext, selectPieces } from '../loader/index.js';
 import { reviewWithConfirmation, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
+import { prSizeSettings } from './config.js';
 import { defaultExec } from './core-adapter.js';
 import { logFindings, repoFromSlug, repoOf } from '../log.js';
 import { defaultGit, runDod } from './dod.js';
@@ -31,9 +32,19 @@ const COMMENT_TIMEOUT_MS = 60_000;
 const REPO_TIMEOUT_MS = 10_000;
 
 /**
+ * Environment the pr-size check reads: the PR number and the configured settings.
+ * @param {import('./handlers.js').HandlerContext} ctx @param {number|string} pr
+ * @returns {Record<string, string>}
+ */
+function prSizeEnv(ctx, pr) {
+  const s = prSizeSettings(ctx);
+  return { BEP_PR: String(pr), BEP_PR_SIZE_LIMIT: String(s.limit), BEP_PR_SIZE_EXCLUDE: JSON.stringify(s.exclude), BEP_PR_SIZE_LABEL: s.exceptionLabel };
+}
+
+/**
  * @typedef {import('./handlers.js').HandlerContext} HandlerContext
  * @typedef {import('./handlers.js').HandlerResult} HandlerResult
- * @typedef {{hash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], signature?: string, blocks?: number, commentedChecks?: string}} PrState
+ * @typedef {{hash?: string, diffHash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], signature?: string, blocks?: number, commentedChecks?: string}} PrState
  */
 
 /** @param {HandlerContext} ctx */
@@ -169,10 +180,23 @@ async function reviewPr(ctx, seen) {
   } catch (err) {
     diffError = msg(err);
   }
-  const hash = createHash('sha256').update(fullDiff ?? files.join('\n')).digest('hex');
-
+  // The PR description is part of what the reviewer reads (checklist item 9). Fails open: unreadable means not reviewed.
+  /** @type {string|undefined} */
+  let prBody;
+  try {
+    const j = JSON.parse(ghRead(['pr', 'view', String(pr), '--json', 'body']));
+    if (typeof j?.body === 'string') prBody = j.body;
+  } catch {
+    prBody = undefined;
+  }
   const reviews = loadState(ctx);
   const prior = reviews[key] ?? {};
+  // A description edit changes the hash, so it is re-reviewed. A description that could not be read is not
+  // an empty one: for the same diff as the stored review, keep the stored hash (and so its result) instead.
+  const diffHash = createHash('sha256').update(fullDiff ?? files.join('\n')).digest('hex');
+  const hash = prBody === undefined && prior.hash !== undefined && prior.diffHash === diffHash
+    ? prior.hash
+    : createHash('sha256').update(fullDiff ?? files.join('\n')).update(prBody === undefined ? '' : `\0${prBody}`).digest('hex');
 
   /**
    * Block, or allow with an escalation once the same block (same PR, same content) has been
@@ -217,7 +241,7 @@ async function reviewPr(ctx, seen) {
   if (checked.length > 0) {
     try {
       const root = resolve((ctx.git ?? defaultGit)(['rev-parse', '--show-toplevel'], repoDir).trim());
-      const gate = await runChecks(checked, files, { root, timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline });
+      const gate = await runChecks(checked, files, { root, timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline, env: prSizeEnv(ctx, pr) });
       for (const r of gate.results) checks.push({ name: r.pieceId, command: r.command, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut });
       if (gate.skipped.length > 0) {
         const why = `${label} checks not run before the hook deadline: ${gate.skipped.map((s) => s.pieceId).join(', ')}`;
@@ -312,7 +336,10 @@ async function reviewPr(ctx, seen) {
   const textual = pieces.filter((p) => !p.check && p.body);
   if (textual.length > 0) checklist += `\n\n# Additional checklist items\n\n${renderContext(textual)}`;
   const result = await reviewWithConfirmation(
-    { kind: 'pull-request', repo: repoInfo(gh, seen), checklist, artifacts: [{ name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff }] },
+    { kind: 'pull-request', repo: repoInfo(gh, seen), checklist, artifacts: [
+      ...(prBody === undefined ? [] : [{ name: `${label} description`, text: prBody.trim() || '(empty)' }]),
+      { name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff },
+    ] },
     {
       ...(ctx.review && { review: ctx.review }),
       timeoutMs: Math.min(ctx.reviewTimeoutMs ?? DEFAULT_TIMEOUT_MS, left - 5000),
@@ -341,7 +368,7 @@ async function reviewPr(ctx, seen) {
   // One comment per review run: check results first, then reviewer findings.
   const posted = post(comment(text));
 
-  const next = { hash, pass, findings: result.findings, ...(checksFailed && posted && { commentedChecks: checkSig }) };
+  const next = { hash, diffHash, pass, findings: result.findings, ...(checksFailed && posted && { commentedChecks: checkSig }) };
   if (!pass || checksFailed) {
     const lead = checksFailed ? `${checksReason}\n\n` : '';
     const body = pass ? text : `${label} review found must-fix problems:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix them and push again.\n\n${text}`;

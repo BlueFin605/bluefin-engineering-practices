@@ -1,8 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { buildResponse, mergeResults, runHook } from './run.js';
+import { afterAll, describe, expect, it } from 'vitest';
+import { buildResponse, mergeResults, runHook as runHookIn } from './run.js';
+
+// Without a log path the hook state goes to `<project>/.bep`, and these tests use the repo checkout as cwd. Default the
+// log to a temp dir so a run leaves nothing behind in the repo.
+const stateRoot = mkdtempSync(join(tmpdir(), 'bep-run-state-'));
+afterAll(() => rmSync(stateRoot, { recursive: true, force: true }));
+const runHook = (type, payload, config = {}) => runHookIn(type, payload, { ...config, log: config.log ?? join(stateRoot, 'log.jsonl') });
 
 describe('mergeResults', () => {
   it('allows when nothing blocks and concatenates contexts', () => {
@@ -163,6 +169,43 @@ describe('runHook', () => {
   it('fails open when an adapter cannot be loaded', async () => {
     const out = await runHook('Stop', { cwd: process.cwd() }, { adapters: ['/nonexistent/adapter.js'] });
     expect(out).toEqual({ output: null, exitCode: 0 });
+  });
+
+  it('asks on PreToolUse when a handler throws', async () => {
+    const out = await runHook('PreToolUse', { cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'ls' } }, { handlers: { 'action.requested': () => { throw new Error('boom'); } } });
+    expect(out.exitCode).toBe(0);
+    expect(out.output.hookSpecificOutput.permissionDecision).toBe('ask');
+    expect(out.output.hookSpecificOutput.permissionDecisionReason).toMatch(/could not check this call.*boom/);
+  });
+
+  it('asks on PreToolUse when an adapter cannot be loaded', async () => {
+    const out = await runHook('PreToolUse', { cwd: process.cwd() }, { adapters: ['/nonexistent/adapter.js'] });
+    expect(out.output.hookSpecificOutput.permissionDecision).toBe('ask');
+  });
+
+  it('still denies gh pr merge when an extra adapter throws or cannot be loaded', async () => {
+    const payload = { cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'gh pr merge 5' } };
+    for (const adapters of [[{ mapEvents() { throw new Error('x'); } }], ['/nonexistent/adapter.js']]) {
+      const out = await runHook('PreToolUse', payload, { adapters, log: undefined });
+      expect(out.output.hookSpecificOutput.permissionDecision).toBe('deny');
+    }
+  });
+
+  it('keeps the events of the adapters that worked, and asks for the one that failed', async () => {
+    const seen = [];
+    const out = await runHook('PreToolUse', { cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'ls' } }, {
+      adapters: [{ mapEvents() { throw new Error('x'); } }, { mapEvents: () => [{ event: 'custom.event', data: {} }] }],
+      handlers: { 'custom.event': () => { seen.push('ran'); return { decision: 'allow' }; } },
+    });
+    expect(seen).toEqual(['ran']);
+    expect(out.output.hookSpecificOutput.permissionDecision).toBe('ask');
+  });
+
+  it('lets a handler block beat the ask from a crashed handler', async () => {
+    const out = await runHook('PreToolUse', { cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'git push' } }, {
+      handlers: { 'action.requested': () => { throw new Error('boom'); }, 'push.requested': () => ({ decision: 'block', reason: 'no' }) },
+    });
+    expect(out.output.hookSpecificOutput.permissionDecision).toBe('deny');
   });
 });
 

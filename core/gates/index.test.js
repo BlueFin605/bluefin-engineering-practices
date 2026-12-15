@@ -17,6 +17,19 @@ const write = (rel, text = '{}') => {
   writeFileSync(full, text);
 };
 
+describe('Why line in a failure reason', () => {
+  it('appends "Why: <why>" to a failed check when the piece has one, and nothing when it has none', async () => {
+    write('package.json');
+    const failing = 'node -e "process.exit(1)"';
+    const withWhy = await runChecks([piece({ id: 'a', check: failing, why: 'Broken code ships.' })], ['a.js'], { root });
+    expect(withWhy.decision).toBe('block');
+    expect(withWhy.reason).toContain('Check failed (a)');
+    expect(withWhy.reason.endsWith('\nWhy: Broken code ships.')).toBe(true);
+    const without = await runChecks([piece({ id: 'b', check: failing })], ['a.js'], { root });
+    expect(without.reason).not.toContain('Why:');
+  });
+});
+
 describe('runChecks', () => {
   it('allows with empty results when no checks apply', async () => {
     write('package.json');
@@ -215,5 +228,16 @@ describe('runChecks', () => {
     expect(r.reason).toContain('line141');
     expect(r.reason).not.toContain('line140\n');
     expect(r.results[0].output).toContain('line1\n');
+  });
+});
+
+describe('check environment and {core}', () => {
+  it('passes opts.env to the check and expands {core} to the framework core directory', async () => {
+    const p = piece({ check: 'node -e "process.exit(process.env.BEP_X === \'1\' ? 0 : 1)"' });
+    expect((await runChecks([p], ['a.js'], { root, env: { BEP_X: '1' } })).decision).toBe('allow');
+    expect((await runChecks([p], ['a.js'], { root })).decision).toBe('block');
+    const q = piece({ check: 'node {core}/gates/pr-size.js' });
+    // Outside a git repo with no PR there is no base branch, so the check passes.
+    expect((await runChecks([q], ['a.js'], { root })).decision).toBe('allow');
   });
 });

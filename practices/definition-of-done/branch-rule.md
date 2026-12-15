@@ -1,6 +1,8 @@
 ---
 id: branch-rule
 events: [task.closing]
+why: "Commits made on a protected branch skip review and are hard to undo once pushed."
+origin: BEP-22
 ---
 Work is committed on a feature branch, never on a protected branch.
 

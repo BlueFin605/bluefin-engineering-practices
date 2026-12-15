@@ -1,0 +1,142 @@
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { assertCaseName, loadCase, resolveCaseConfig, unknownTargets } from './case.js';
+import { buildSettings } from './settings.js';
+import { resolveWorkdir } from './workdir.js';
+import { resolveClaudeBin } from '../../core/reviewer.js';
+import { loadPieces } from '../../core/loader/index.js';
+
+const EVALS = join(dirname(fileURLToPath(import.meta.url)), '..');
+const REPO = join(EVALS, '..');
+
+/** @param {string} dir @returns {string[]} */
+export function listCases(dir = EVALS) {
+  return readdirSync(dir).filter((f) => f.endsWith('.md') && f !== 'README.md').map((f) => f.slice(0, -3)).sort();
+}
+
+/**
+ * The `claude` arguments for one case.
+ * @param {string} prompt
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function claudeArgs(prompt, env) {
+  return ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--max-budget-usd', env.EVAL_BUDGET_USD || '2', '--permission-mode', 'acceptEdits'];
+}
+
+/**
+ * @param {string} cwd
+ * @param {string[]} args
+ */
+function git(cwd, args) {
+  const r = spawnSync('git', ['-c', 'user.name=eval', '-c', 'user.email=eval@example.invalid', ...args], { cwd, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+}
+
+/**
+ * Build the fixture as a throwaway git repo (fresh each run) with the framework hooks registered.
+ * @param {string} fixture
+ * @param {string} caseName
+ * @param {string} workdir
+ * @param {{evalsDir?: string, packs?: string[], config?: string}} [opts] Cases dir (fixtures are looked up there), extra packs, config file.
+ * @returns {string} The repo directory.
+ */
+export function buildFixture(fixture, caseName, workdir, opts = {}) {
+  assertCaseName(caseName);
+  const casesDir = opts.evalsDir ?? EVALS;
+  const src = join(casesDir, 'fixtures', fixture);
+  if (!existsSync(src)) throw new Error(`fixture "${fixture}" not found in ${join(casesDir, 'fixtures')}`);
+  const dest = join(workdir, caseName);
+  rmSync(dest, { recursive: true, force: true });
+  mkdirSync(dirname(dest), { recursive: true });
+  cpSync(src, dest, { recursive: true });
+  mkdirSync(join(dest, '.claude'), { recursive: true });
+  writeFileSync(join(dest, '.claude', 'settings.json'), `${JSON.stringify(buildSettings(REPO, opts), null, 2)}\n`);
+  git(dest, ['init', '-q', '-b', 'master']);
+  git(dest, ['add', '-A']);
+  git(dest, ['commit', '-q', '-m', 'fixture']);
+  return dest;
+}
+
+/**
+ * Split the command line into the target, flags and path options. Paths come back absolute (relative ones resolve
+ * from `cwd`); `--evals-dir` falls back to `EVAL_CASES_DIR`.
+ * @param {string[]} argv
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} cwd
+ */
+export function parseArgs(argv, env, cwd = process.cwd()) {
+  /** @type {{target?: string, dry: boolean, evalsDir: string, packs: string[], config?: string}} */
+  const out = { dry: false, evalsDir: EVALS, packs: [] };
+  let evalsDir = env.EVAL_CASES_DIR;
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--dry-run') { out.dry = true; continue; }
+    const m = /^--(evals-dir|pack|config)(?:=(.*))?$/.exec(a);
+    if (m) {
+      const value = m[2] ?? argv[(i += 1)];
+      if (!value || value.startsWith('--')) throw new Error(`option --${m[1]} needs a value`);
+      if (m[1] === 'pack') out.packs.push(resolve(cwd, value));
+      else if (m[1] === 'config') out.config = resolve(cwd, value);
+      else evalsDir = value;
+    } else if (a.startsWith('--')) throw new Error(`unknown option "${a}"`);
+    else out.target ??= a;
+  }
+  if (evalsDir) out.evalsDir = resolve(cwd, evalsDir);
+  return out;
+}
+
+/**
+ * @param {string[]} argv `<case|all> [--dry-run] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]`
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {number}
+ */
+export function main(argv, env = process.env) {
+  const usage = 'usage: npm run eval -- <case|all> [--dry-run] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]';
+  let parsed;
+  try {
+    parsed = parseArgs(argv, env);
+  } catch (err) {
+    console.error(`${err instanceof Error ? err.message : String(err)}\n${usage}`);
+    return 2;
+  }
+  const { dry, target, evalsDir, packs, config } = parsed;
+  if (!target) {
+    console.error(`${usage}\ncases: ${listCases(evalsDir).join(', ')}`);
+    return 2;
+  }
+  try {
+    const workdir = resolveWorkdir(env, REPO, evalsDir);
+    const names = (target === 'all' ? listCases(evalsDir) : [target]).map(assertCaseName);
+    const pieceIds = loadPieces([join(REPO, 'practices'), ...packs], { onWarning: () => {} }).map((p) => p.id);
+    const cases = names.map((n) => {
+      const file = join(evalsDir, `${n}.md`);
+      if (!existsSync(file)) throw new Error(`no such case: ${n}`);
+      const c = loadCase(file, n);
+      const bad = unknownTargets(c.targets, pieceIds);
+      if (bad.length > 0) throw new Error(`eval case "${n}" targets ${bad.join(', ')}, which is not a loaded piece id (use config:<key> for a config-only rule)`);
+      return { ...c, config: resolveCaseConfig(evalsDir, c.config, config) };
+    });
+    for (const c of cases) {
+      const args = claudeArgs(c.prompt, env);
+      const transcript = join(workdir, `${c.name}.transcript.jsonl`);
+      if (dry) {
+        console.log(`[${c.name}] fixture ${c.fixture} in ${join(workdir, c.name)}\n  cases ${evalsDir}\n  packs ${[join(REPO, 'practices'), ...packs].join(', ')}\n  config ${c.config ?? '(none)'}\n  claude ${args.map((a) => JSON.stringify(a)).join(' ')}\n  transcript ${transcript}`);
+        continue;
+      }
+      const cwd = buildFixture(c.fixture, c.name, workdir, { evalsDir, packs, config: c.config });
+      console.log(`[${c.name}] running in ${cwd}`);
+      const r = spawnSync(resolveClaudeBin(env), args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+      if (r.error) throw r.error;
+      writeFileSync(transcript, r.stdout ?? '');
+      console.log(`[${c.name}] transcript ${transcript} (exit ${r.status}); grade: node evals/runner/summarise.js "${transcript}"`);
+    }
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
+  return 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = main(process.argv.slice(2));

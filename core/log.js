@@ -12,7 +12,7 @@ import { basename, dirname, join, parse, resolve } from 'node:path';
  * @property {string} [initiative] Initiative the event belongs to (the first of `initiatives`): the plan's own for plan events, else the repo's branch-mapped or active one from the repo config. Omitted when unknown.
  * @property {string[]} [initiatives] Every initiative the event concerned, present only when there is more than one.
  * @property {unknown[]} checks Check results run for this event.
- * @property {'allow'|'block'|'deferred'} decision `deferred`: allowed while a still-running subagent's failing files were reported, not enforced.
+ * @property {'allow'|'block'|'deferred'|'ask'} decision `deferred`: allowed while a still-running subagent's failing files were reported, not enforced.
  * @property {number} durationMs
  * @property {number} [contextChars] Characters of practice text this event injected into the agent's context; omitted when it injected none.
  * @property {number} [tokens]

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { extractSection, loadPieces, parsePiece, renderContext, selectPieces } from './index.js';
+import { extractSection, loadPieces, matchFiles, parsePiece, renderContext, selectPieces } from './index.js';
 
 let root;
 beforeEach(() => {
@@ -33,9 +33,9 @@ describe('parsePiece / loadPieces', () => {
   });
 
   it('parses frontmatter, body and optional check', () => {
-    const f = write('pack', 'a.md', piece('id: a\nevents: [task.closing]\npaths: ["**/*.ts"]\ncheck: npm run lint', 'Hello'));
+    const f = write('pack', 'a.md', piece('id: a\nevents: [task.closing]\npaths: ["**/*.ts"]\ncheck: npm run lint\nwhy: Lint errors fail CI.', 'Hello'));
     const [p] = loadPieces([join(root, 'pack')]);
-    expect(p).toEqual({ id: 'a', events: ['task.closing'], paths: ['**/*.ts'], check: 'npm run lint', body: 'Hello', file: f });
+    expect(p).toEqual({ id: 'a', events: ['task.closing'], paths: ['**/*.ts'], ignore: [], check: 'npm run lint', why: 'Lint errors fail CI.', body: 'Hello', file: f });
   });
 
   it('defaults paths to [] and check to undefined', () => {
@@ -123,6 +123,35 @@ describe('renderContext', () => {
   });
 });
 
+describe('ignore: frontmatter', () => {
+  const mk = (paths, ignore) => ({ id: 'p', events: ['e'], paths, ignore, check: 'x', body: '', file: 'p' });
+
+  it('parses an ignore list and defaults it to empty', () => {
+    expect(parsePiece(piece('id: a\nevents: [e]\nignore: ["fixtures/**"]'), 'a.md').ignore).toEqual(['fixtures/**']);
+    expect(parsePiece(piece('id: a\nevents: [e]'), 'a.md').ignore).toEqual([]);
+  });
+
+  it('rejects an ignore that is not a list of strings', () => {
+    expect(() => parsePiece(piece('id: a\nevents: [e]\nignore: fixtures'), 'a.md')).toThrow(/"ignore" must be a list/);
+  });
+
+  it('does not select a piece when every changed file is ignored', () => {
+    const p = mk(['**/*.js'], ['**/evals/fixtures/**']);
+    expect(selectPieces([p], { event: 'e', changedFiles: ['evals/fixtures/lint-repo/src/index.js'] })).toEqual([]);
+    expect(selectPieces([p], { event: 'e', changedFiles: ['evals/fixtures/x/a.js', 'src/a.js'] })).toEqual([p]);
+  });
+
+  it('drops ignored files from matchFiles, with or without paths', () => {
+    const files = ['evals/fixtures/r/a.js', 'src\\a.js'];
+    expect(matchFiles(mk(['**/*.js'], ['**/evals/fixtures/**']), files)).toEqual(['src/a.js']);
+    expect(matchFiles(mk([], ['**/evals/fixtures/**']), files)).toEqual(['src/a.js']);
+  });
+
+  it('a piece with neither paths nor ignore still applies to every file', () => {
+    expect(matchFiles(mk([], []), ['a.md', 'b.js'])).toEqual(['a.md', 'b.js']);
+  });
+});
+
 describe('shipped definition-of-done selection', () => {
   const dod = fileURLToPath(new URL('../../practices/definition-of-done', import.meta.url));
   const files = ['pkg/src/a.ts'];
@@ -133,8 +162,40 @@ describe('shipped definition-of-done selection', () => {
     expect(withCheck('task.closing').sort()).toEqual(['lint:npm run lint', 'typecheck:npm run typecheck']);
   });
 
-  it('pr.changed selects unit-tests', () => {
-    expect(withCheck('pr.changed')).toEqual(['unit-tests:npm test']);
+  it('changes only inside eval fixtures select no lint or typecheck', () => {
+    const only = selectPieces(loadPieces([dod]), { event: 'task.closing', changedFiles: ['evals/fixtures/lint-repo/src/index.js'] });
+    expect(only.filter((p) => p.check).map((p) => p.id)).toEqual([]);
+  });
+
+  it('pr.changed selects pr-size and unit-tests', () => {
+    expect(withCheck('pr.changed')).toEqual(['pr-size:node {core}/gates/pr-size.js', 'unit-tests:npm test']);
+  });
+});
+
+describe('why: and origin: frontmatter', () => {
+  it('parses both onto the piece and leaves the rendered text unchanged', () => {
+    const p = parsePiece(piece('id: a\nevents: [x]\nwhy: "Skipping it ships bugs."\norigin: BEP-9', 'Do the thing.'), 'a.md');
+    expect(p).toMatchObject({ why: 'Skipping it ships bugs.', origin: 'BEP-9', body: 'Do the thing.' });
+    expect(renderContext([p])).toBe('## Practice: a\n\nDo the thing.');
+  });
+
+  it('leaves both undefined when absent, and rejects empty or non-string values', () => {
+    const p = parsePiece(piece('id: a\nevents: [x]'), 'a.md');
+    expect(p.why).toBeUndefined();
+    expect(p.origin).toBeUndefined();
+    expect(() => parsePiece(piece('id: a\nevents: [x]\nwhy: ""'), 'a.md')).toThrow(/"why" must be a non-empty string/);
+    expect(() => parsePiece(piece('id: a\nevents: [x]\norigin: 7'), 'a.md')).toThrow(/"origin" must be a non-empty string/);
+  });
+
+  it('warns for a piece with a check but no why, and not for text pieces or pieces with a why', () => {
+    const warnings = [];
+    write('pack', 'a.md', piece('id: a\nevents: [x]\ncheck: npm test'));
+    write('pack', 'b.md', piece('id: b\nevents: [x]\ncheck: npm test\nwhy: "Because."'));
+    write('pack', 'c.md', piece('id: c\nevents: [x]'));
+    loadPieces([join(root, 'pack')], { onWarning: (m) => warnings.push(m) });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('"a"');
+    expect(warnings[0]).toContain('no "why:"');
   });
 });
 
