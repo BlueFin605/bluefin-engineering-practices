@@ -72,7 +72,7 @@ const reviewer = (result) => {
   return { fn, seen };
 };
 
-const piece = (id, extra = {}) => ({ id, events: ['pr.changed'], paths: [], check: undefined, body: `Rule ${id}.`, file: `${id}.md`, ...extra });
+const piece = (id, extra = {}) => ({ id, events: ['pr.changed'], paths: [], check: undefined, why: `Why ${id}.`, body: `Rule ${id}.`, file: `${id}.md`, ...extra });
 const git = () => root;
 
 const prChanged = (gh, rv, { pieces = [], data = {}, ...extra } = {}) =>

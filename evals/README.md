@@ -33,7 +33,28 @@ npm run eval -- <case|all> [--dry-run]
 node evals/runner/summarise.js <transcript.jsonl>
 ```
 
-`--dry-run` parses the cases and prints the `claude` command, the work dir and the transcript path without building or running anything.
+`--dry-run` parses the cases and prints the cases dir, the packs, the config, the `claude` command, the work dir and the transcript path without building or running anything.
+
+| Option | Env fallback | Meaning |
+|---|---|---|
+| `--evals-dir <dir>` | `EVAL_CASES_DIR` | Directory holding the `<case>.md` files and a `fixtures/` directory. Default: this repo's `evals/`. |
+| `--pack <dir>` | | Extra pack for the hooks; repeatable. Loaded after this framework's own `practices/` pack. |
+| `--config <file>` | | Config file the hooks get, set as `BEP_CONFIG` in the fixture's settings `env`. |
+
+Relative paths resolve from the current directory and are written into the fixture settings as absolute paths.
+
+### Running a consuming project's cases
+
+From the framework checkout, point the runner at the project's own cases, packs and config:
+
+```
+npm run eval -- <case|all> \
+  --evals-dir /path/to/project/evals \
+  --pack /path/to/project/practices \
+  --config /path/to/project/bep-config.json
+```
+
+The project keeps `<case>.md` files and `fixtures/<name>/` under its `evals/` directory, in the format above. Add `--dry-run` first to see the resolved paths.
 
 A run builds the fixture in `EVAL_WORKDIR` (default `<tmpdir>/bep-evals`), writes a fixture-local `.claude/settings.json` registering the hook entry scripts from this checkout (absolute paths; the event log is the fixture's `.bep/events.jsonl`), runs
 

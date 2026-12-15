@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseCase } from './case.js';
 import { resolveWorkdir } from './workdir.js';
 import { buildSettings } from './settings.js';
 import { format, summarise } from './summarise.js';
-import { claudeArgs, listCases, main } from './run.js';
+import { buildFixture, claudeArgs, listCases, main, parseArgs } from './run.js';
 
 const GOOD = `# Do the thing
 
@@ -68,6 +68,60 @@ describe('buildSettings', () => {
     const { hooks } = buildSettings('/fw');
     expect(Object.keys(hooks)).toEqual(['Stop', 'PreToolUse', 'PostToolUse', 'SessionStart', 'SubagentStart', 'SubagentStop']);
     expect(JSON.stringify(hooks.PreToolUse)).toContain('/fw/core/hooks/pre-tool-use.js');
+  });
+});
+
+describe('buildSettings extras', () => {
+  it('appends extra packs after the framework pack and sets BEP_CONFIG, all absolute', () => {
+    const s = buildSettings('/fw', { packs: ['rel/pack', '/abs/pack'], config: 'cfg.json' });
+    const cmd = JSON.stringify(s.hooks.Stop);
+    expect(cmd).toContain(`--pack \\"/fw/practices\\" --pack \\"${resolve('rel/pack').replace(/\\/g, '/')}\\" --pack \\"${resolve('/abs/pack').replace(/\\/g, '/')}\\"`);
+    expect(s.env).toEqual({ BEP_CONFIG: resolve('cfg.json').replace(/\\/g, '/') });
+  });
+  it('has no env block without a config', () => {
+    expect(buildSettings('/fw').env).toBeUndefined();
+  });
+});
+
+describe('parseArgs', () => {
+  it('resolves paths from cwd and falls back to EVAL_CASES_DIR', () => {
+    const a = parseArgs(['x', '--pack', 'p1', '--pack=p2', '--config', 'c.json', '--dry-run'], { EVAL_CASES_DIR: 'envdir' }, '/cwd');
+    expect(a).toMatchObject({ target: 'x', dry: true, packs: [resolve('/cwd', 'p1'), resolve('/cwd', 'p2')], config: resolve('/cwd', 'c.json'), evalsDir: resolve('/cwd', 'envdir') });
+    expect(parseArgs(['x', '--evals-dir', 'o'], { EVAL_CASES_DIR: 'envdir' }, '/cwd').evalsDir).toBe(resolve('/cwd', 'o'));
+  });
+  it('rejects unknown options and missing values', () => {
+    expect(() => parseArgs(['--bogus'], {}, '/cwd')).toThrow('unknown option');
+    expect(() => parseArgs(['--pack'], {}, '/cwd')).toThrow('needs a value');
+  });
+});
+
+describe('another cases dir', () => {
+  const other = mkdtempSync(join(tmpdir(), 'bep-cases-'));
+  mkdirSync(join(other, 'fixtures', 'proj-repo'), { recursive: true });
+  writeFileSync(join(other, 'fixtures', 'proj-repo', 'a.txt'), 'hi');
+  writeFileSync(join(other, 'mine.md'), GOOD.replace('plain-repo', 'proj-repo'));
+  it('lists cases and builds the fixture from there, with extra packs and config in settings', () => {
+    expect(listCases(other)).toEqual(['mine']);
+    const work = mkdtempSync(join(tmpdir(), 'bep-work-'));
+    const dest = buildFixture('proj-repo', 'mine', work, { evalsDir: other, packs: ['/extra/pack'], config: '/extra/c.json' });
+    expect(existsSync(join(dest, 'a.txt'))).toBe(true);
+    const settings = readFileSync(join(dest, '.claude', 'settings.json'), 'utf8');
+    expect(settings).toContain('/extra/pack');
+    expect(settings).toContain('BEP_CONFIG');
+  });
+  it('dry-run uses the other dir and prints absolute paths', () => {
+    const logs = [];
+    const orig = console.log;
+    console.log = (m) => logs.push(m);
+    try {
+      expect(main(['mine', '--dry-run', '--evals-dir', other, '--pack', 'pk', '--config', 'c.json'], { EVAL_WORKDIR: join(tmpdir(), 'bep-evals-dry') })).toBe(0);
+    } finally { console.log = orig; }
+    expect(logs.join('\n')).toContain(`cases ${other}`);
+    expect(logs.join('\n')).toContain(resolve('pk'));
+    expect(logs.join('\n')).toContain(resolve('c.json'));
+  });
+  it('fails on a missing fixture in the other dir', () => {
+    expect(() => buildFixture('plain-repo', 'mine', tmpdir(), { evalsDir: other })).toThrow('not found');
   });
 });
 

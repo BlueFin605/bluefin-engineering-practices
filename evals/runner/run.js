@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadCase } from './case.js';
 import { buildSettings } from './settings.js';
@@ -38,17 +38,19 @@ function git(cwd, args) {
  * @param {string} fixture
  * @param {string} caseName
  * @param {string} workdir
+ * @param {{evalsDir?: string, packs?: string[], config?: string}} [opts] Cases dir (fixtures are looked up there), extra packs, config file.
  * @returns {string} The repo directory.
  */
-export function buildFixture(fixture, caseName, workdir) {
-  const src = join(EVALS, 'fixtures', fixture);
-  if (!existsSync(src)) throw new Error(`fixture "${fixture}" not found in evals/fixtures`);
+export function buildFixture(fixture, caseName, workdir, opts = {}) {
+  const casesDir = opts.evalsDir ?? EVALS;
+  const src = join(casesDir, 'fixtures', fixture);
+  if (!existsSync(src)) throw new Error(`fixture "${fixture}" not found in ${join(casesDir, 'fixtures')}`);
   const dest = join(workdir, caseName);
   rmSync(dest, { recursive: true, force: true });
   mkdirSync(dirname(dest), { recursive: true });
   cpSync(src, dest, { recursive: true });
   mkdirSync(join(dest, '.claude'), { recursive: true });
-  writeFileSync(join(dest, '.claude', 'settings.json'), `${JSON.stringify(buildSettings(REPO), null, 2)}\n`);
+  writeFileSync(join(dest, '.claude', 'settings.json'), `${JSON.stringify(buildSettings(REPO, opts), null, 2)}\n`);
   git(dest, ['init', '-q', '-b', 'master']);
   git(dest, ['add', '-A']);
   git(dest, ['commit', '-q', '-m', 'fixture']);
@@ -56,22 +58,57 @@ export function buildFixture(fixture, caseName, workdir) {
 }
 
 /**
- * @param {string[]} argv `<case|all> [--dry-run]`
+ * Split the command line into the target, flags and path options. Paths come back absolute (relative ones resolve
+ * from `cwd`); `--evals-dir` falls back to `EVAL_CASES_DIR`.
+ * @param {string[]} argv
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} cwd
+ */
+export function parseArgs(argv, env, cwd = process.cwd()) {
+  /** @type {{target?: string, dry: boolean, evalsDir: string, packs: string[], config?: string}} */
+  const out = { dry: false, evalsDir: EVALS, packs: [] };
+  let evalsDir = env.EVAL_CASES_DIR;
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--dry-run') { out.dry = true; continue; }
+    const m = /^--(evals-dir|pack|config)(?:=(.*))?$/.exec(a);
+    if (m) {
+      const value = m[2] ?? argv[(i += 1)];
+      if (!value || value.startsWith('--')) throw new Error(`option --${m[1]} needs a value`);
+      if (m[1] === 'pack') out.packs.push(resolve(cwd, value));
+      else if (m[1] === 'config') out.config = resolve(cwd, value);
+      else evalsDir = value;
+    } else if (a.startsWith('--')) throw new Error(`unknown option "${a}"`);
+    else out.target ??= a;
+  }
+  if (evalsDir) out.evalsDir = resolve(cwd, evalsDir);
+  return out;
+}
+
+/**
+ * @param {string[]} argv `<case|all> [--dry-run] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]`
  * @param {NodeJS.ProcessEnv} env
  * @returns {number}
  */
 export function main(argv, env = process.env) {
-  const dry = argv.includes('--dry-run');
-  const target = argv.find((a) => !a.startsWith('--'));
+  const usage = 'usage: npm run eval -- <case|all> [--dry-run] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]';
+  let parsed;
+  try {
+    parsed = parseArgs(argv, env);
+  } catch (err) {
+    console.error(`${err instanceof Error ? err.message : String(err)}\n${usage}`);
+    return 2;
+  }
+  const { dry, target, evalsDir, packs, config } = parsed;
   if (!target) {
-    console.error(`usage: npm run eval -- <case|all> [--dry-run]\ncases: ${listCases().join(', ')}`);
+    console.error(`${usage}\ncases: ${listCases(evalsDir).join(', ')}`);
     return 2;
   }
   try {
     const workdir = resolveWorkdir(env, REPO);
-    const names = target === 'all' ? listCases() : [target];
+    const names = target === 'all' ? listCases(evalsDir) : [target];
     const cases = names.map((n) => {
-      const file = join(EVALS, `${n}.md`);
+      const file = join(evalsDir, `${n}.md`);
       if (!existsSync(file)) throw new Error(`no such case: ${n}`);
       return loadCase(file, n);
     });
@@ -79,10 +116,10 @@ export function main(argv, env = process.env) {
       const args = claudeArgs(c.prompt, env);
       const transcript = join(workdir, `${c.name}.transcript.jsonl`);
       if (dry) {
-        console.log(`[${c.name}] fixture ${c.fixture} in ${join(workdir, c.name)}\n  claude ${args.map((a) => JSON.stringify(a)).join(' ')}\n  transcript ${transcript}`);
+        console.log(`[${c.name}] fixture ${c.fixture} in ${join(workdir, c.name)}\n  cases ${evalsDir}\n  packs ${[join(REPO, 'practices'), ...packs].join(', ')}\n  config ${config ?? '(none)'}\n  claude ${args.map((a) => JSON.stringify(a)).join(' ')}\n  transcript ${transcript}`);
         continue;
       }
-      const cwd = buildFixture(c.fixture, c.name, workdir);
+      const cwd = buildFixture(c.fixture, c.name, workdir, { evalsDir, packs, config });
       console.log(`[${c.name}] running in ${cwd}`);
       const r = spawnSync(resolveClaudeBin(env), args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
       if (r.error) throw r.error;

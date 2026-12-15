@@ -93,9 +93,3 @@ Each entry: id, what is not caught, impact, workaround or planned fix.
 - **Not caught:** `evals/runner/summarise.js` picks hook denials out of the stream-json transcript by matching an errored tool result containing "hook", "denied" or "blocked", or a `system` event with a hook subtype and an error or blocked outcome (or exit code 2). That shape has not been checked against a real transcript.
 - **Impact:** a denial can be missing from, or wrongly added to, the summary a human grades from.
 - **Workaround:** read the tool calls and final message in the summary, or the raw transcript. Fix: confirm the shape against a real run and add a test.
-
-### KI-14: The eval runner reads cases only from its own `evals/` directory
-
-- **Not caught:** `listCases` in `evals/runner/run.js` reads `evals/*.md` only, so a project cannot keep its own cases elsewhere.
-- **Impact:** project-specific evals have to live in this repo.
-- **Workaround:** none yet.

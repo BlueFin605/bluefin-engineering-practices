@@ -25,7 +25,7 @@ beforeEach(() => {
   state = `${base}/.bep`;
   // The audit check appends a line to a counter file, then fails when FAIL exists in the repo root.
   write('audit.js', `const fs=require('fs');fs.appendFileSync('${base}/runs.txt',process.cwd()+'\\n');if(fs.existsSync('FAIL')){console.error('no CODEOWNERS');process.exit(1);}\n`);
-  write('pack/audit.md', `---\nid: repo-protection\nevents: [session.started]\ncheck: node ${base}/audit.js\n---\nAudit.\n`);
+  write('pack/audit.md', `---\nid: repo-protection\nevents: [session.started]\ncheck: node ${base}/audit.js\nwhy: Without it the repo is unprotected.\n---\nAudit.\n`);
   write('pack/other.md', '---\nid: other\nevents: [session.started]\n---\nText only.\n');
   mkdirSync(work);
   git(['init', '-q', '-b', 'feature/x'], work);
@@ -119,7 +119,7 @@ describe('session.started audit', () => {
   });
 
   it('fails open when the check cannot run at all', async () => {
-    write('pack/audit.md', '---\nid: repo-protection\nevents: [session.started]\ncheck: node does-not-exist.js\n---\nAudit.\n');
+    write('pack/audit.md', '---\nid: repo-protection\nevents: [session.started]\ncheck: node does-not-exist.js\nwhy: Without it the repo is unprotected.\n---\nAudit.\n');
     const r = await start();
     expect(r.exitCode).toBe(0);
     expect(r.output.decision).toBeUndefined();
