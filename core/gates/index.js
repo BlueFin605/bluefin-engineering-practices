@@ -17,6 +17,7 @@ import { matchFiles } from '../loader/index.js';
  * @property {number} durationMs
  * @property {string} output Combined stdout/stderr (untrimmed).
  * @property {boolean} timedOut
+ * @property {string} [why] The piece's `why:`, when it has one.
  */
 
 /**
@@ -43,6 +44,15 @@ const MIN_CHECK_MS = 5000;
 const TAIL_LINES = 60;
 /** Directory of the framework's `core/`, substituted for `{core}` in a piece's `check`. */
 const CORE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..').replace(/\\/g, '/');
+
+/**
+ * The line appended to a failure reason: the piece's `why:`, when it has one.
+ * @param {{why?: string}} r
+ * @returns {string} Empty, or a newline then `Why: <why>`.
+ */
+export function whyLine(r) {
+  return r.why ? `\nWhy: ${r.why}` : '';
+}
 
 /**
  * Replace `{core}` in a check with the framework's core directory, so a piece can run a script that
@@ -207,7 +217,7 @@ export async function runChecks(pieces, changedFiles, opts) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const relFiles = changedFiles.map((f) => (isAbsolute(f) ? relative(root, f) : f));
 
-  /** @type {Map<string, {pieceId: string, command: string, dir: string}>} */
+  /** @type {Map<string, {pieceId: string, command: string, dir: string, why?: string}>} */
   const jobs = new Map();
   for (const piece of pieces) {
     if (!piece.check) continue;
@@ -218,7 +228,7 @@ export async function runChecks(pieces, changedFiles, opts) {
       const dir = piece.paths.length ? resolveProjectDir(resolve(root, rel), root) : root;
       if (dir === null) continue;
       const key = `${piece.check}\u0000${dir}`;
-      if (!jobs.has(key)) jobs.set(key, { pieceId: piece.id, command: piece.check, dir });
+      if (!jobs.has(key)) jobs.set(key, { pieceId: piece.id, command: piece.check, dir, why: piece.why });
     }
   }
 
@@ -240,6 +250,7 @@ export async function runChecks(pieces, changedFiles, opts) {
     }
     const capped = left < timeoutMs;
     const r = await runCommand(job.pieceId, job.command, job.dir, capped ? left : timeoutMs, opts.env);
+    if (job.why) r.why = job.why;
     if (r.timedOut && capped) skipped.push(job);
     else results.push(r);
   }
@@ -255,7 +266,7 @@ export async function runChecks(pieces, changedFiles, opts) {
   const reason = failed
     .map((r) => {
       const why = r.timedOut ? `timed out after ${timeoutMs}ms` : `exited with code ${r.exitCode}`;
-      return `Check failed (${r.pieceId}): \`${r.command}\` in ${r.dir} ${why}.\n${tail(r.output, TAIL_LINES)}`;
+      return `Check failed (${r.pieceId}): \`${r.command}\` in ${r.dir} ${why}.\n${tail(r.output, TAIL_LINES)}${whyLine(r)}`;
     })
     .join('\n\n');
   return { decision: 'block', reason, results, skipped, noScript };

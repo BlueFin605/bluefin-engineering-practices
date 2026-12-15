@@ -1,6 +1,8 @@
 ---
 id: work-breakdown
 events: [plan.drafted]
+why: "Without a machine-readable breakdown the plan cannot sync to the board, and the work goes untracked."
+origin: BEP-18
 ---
 After writing the plan, write `plan.yaml` in the same directory as the plan file you just wrote. It is the machine-readable work breakdown that gets synced to the board. The format is checked when you stop, and stopping is blocked with exact errors until it passes.
 

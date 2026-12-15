@@ -20,7 +20,7 @@ beforeEach(() => {
   pack = join(base, 'pack');
   piece('session-note', ['session.started'], 'Session rule text.');
   piece('closing-note', ['task.closing'], 'Closing rule text.');
-  piece('typecheck', ['task.closing'], 'Do not cast to any.', 'paths: ["**/*.ts"]\ncheck: node -e "0"\n');
+  piece('typecheck', ['task.closing'], 'Do not cast to any.', 'paths: ["**/*.ts"]\ncheck: node -e "0"\nwhy: Fixture.\n');
   piece('human-only-actions', ['action.requested'], 'Merging is the human\'s call.');
   piece('shared', ['task.closing', 'action.requested'], 'Shared rule text.');
 });

@@ -1,6 +1,8 @@
 ---
 id: protected-default-branch
 events: [pr.changed]
+why: "Without protection, an unreviewed or broken change can land on the default branch."
+origin: BEP-37
 ---
 Changes reach the default branch only through a reviewed pull request. The branch is protected by repository rules, not by habit.
 

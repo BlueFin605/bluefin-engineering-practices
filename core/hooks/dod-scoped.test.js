@@ -190,7 +190,7 @@ describe('Stop through runHook', () => {
     const { runHook } = await import('./run.js');
     const { defaultGit } = await import('./dod.js');
     const pack = `${base}/pack`;
-    write('tests.md', `---\nid: tests\nevents: [task.closing]\npaths: ['**/*.js']\ncheck: ${JSON.stringify(`node "${base}/rec.js"`)}\n---\nrun tests\n`, pack);
+    write('tests.md', `---\nid: tests\nevents: [task.closing]\npaths: ['**/*.js']\ncheck: ${JSON.stringify(`node "${base}/rec.js"`)}\nwhy: Fixture.\n---\nrun tests\n`, pack);
     const seen = [];
     const spy = (args, cwd) => (seen.push(args[0]), defaultGit(args, cwd));
     const config = { projectDir: work, log: `${state}/log.jsonl`, packs: [pack], git: spy };

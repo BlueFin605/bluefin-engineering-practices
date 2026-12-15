@@ -138,6 +138,33 @@ describe('shipped definition-of-done selection', () => {
   });
 });
 
+describe('why: and origin: frontmatter', () => {
+  it('parses both onto the piece and leaves the rendered text unchanged', () => {
+    const p = parsePiece(piece('id: a\nevents: [x]\nwhy: "Skipping it ships bugs."\norigin: BEP-9', 'Do the thing.'), 'a.md');
+    expect(p).toMatchObject({ why: 'Skipping it ships bugs.', origin: 'BEP-9', body: 'Do the thing.' });
+    expect(renderContext([p])).toBe('## Practice: a\n\nDo the thing.');
+  });
+
+  it('leaves both undefined when absent, and rejects empty or non-string values', () => {
+    const p = parsePiece(piece('id: a\nevents: [x]'), 'a.md');
+    expect(p.why).toBeUndefined();
+    expect(p.origin).toBeUndefined();
+    expect(() => parsePiece(piece('id: a\nevents: [x]\nwhy: ""'), 'a.md')).toThrow(/"why" must be a non-empty string/);
+    expect(() => parsePiece(piece('id: a\nevents: [x]\norigin: 7'), 'a.md')).toThrow(/"origin" must be a non-empty string/);
+  });
+
+  it('warns for a piece with a check but no why, and not for text pieces or pieces with a why', () => {
+    const warnings = [];
+    write('pack', 'a.md', piece('id: a\nevents: [x]\ncheck: npm test'));
+    write('pack', 'b.md', piece('id: b\nevents: [x]\ncheck: npm test\nwhy: "Because."'));
+    write('pack', 'c.md', piece('id: c\nevents: [x]'));
+    loadPieces([join(root, 'pack')], { onWarning: (m) => warnings.push(m) });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('"a"');
+    expect(warnings[0]).toContain('no "why:"');
+  });
+});
+
 describe('source: frontmatter', () => {
   const DOC = '---\ntitle: Doc\n---\n# Doc\n\nIntro.\n\n## Alpha\n\nAlpha text.\n\n```md\n## Alpha\n# not a heading\n```\n\n### Alpha sub\n\nSub text.\n\n## Beta\n\nBeta text.\n';
   let warnings;

@@ -26,7 +26,7 @@ beforeEach(() => {
   state = `${base}/.bep`;
   // A "lint" that fails when any .js file in the package holds the word BAD.
   write('lint.js', "const fs=require('fs');process.exit(fs.readdirSync('.').some((f)=>f.endsWith('.js')&&fs.readFileSync(f,'utf8').includes('BAD'))?1:0);\n", base);
-  write('pack/lint.md', `---\nid: lint\nevents: [task.closing]\npaths: ["**/*.js"]\ncheck: node ${base}/lint.js\n---\nLint.\n`, base);
+  write('pack/lint.md', `---\nid: lint\nevents: [task.closing]\npaths: ["**/*.js"]\ncheck: node ${base}/lint.js\nwhy: Fixture.\n---\nLint.\n`, base);
   mkdirSync(work);
   git(['init', '-q', '-b', 'feature/x'], work);
   git(['config', 'user.email', 't@example.com']);

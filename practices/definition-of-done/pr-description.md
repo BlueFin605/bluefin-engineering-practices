@@ -1,6 +1,8 @@
 ---
 id: pr-description
 events: [push.requested]
+why: "A pull request that cannot be understood without watching the work gets a shallow review."
+origin: BEP-131
 ---
 A pull request description lets someone who did not watch you work review it. Write it when you open the pull request, and update it when the change shifts.
 

@@ -15,6 +15,8 @@ import { parse as parseYaml } from 'yaml';
  * @property {string|undefined} check Optional shell command run by the gate.
  * @property {string} body Guidance text: the text loaded from `source` (if any) followed by the piece's own
  *   markdown after the frontmatter, trimmed. After `loadPieces` this is the resolved text every consumer uses.
+ * @property {string} [why] One sentence: what goes wrong without the rule. Shown as a "Why:" line when its check fails.
+ * @property {string} [origin] Where the rule came from: an incident, ADR, ticket key or doc. Not `source`, which loads text.
  * @property {string} [source] Raw `source: <path>[#<heading>]` frontmatter value, when set.
  * @property {string} file Path of the source file (as discovered from the dir passed to loadPieces).
  */
@@ -78,12 +80,19 @@ export function parsePiece(text, file) {
   if (fm.source !== undefined && (typeof fm.source !== 'string' || fm.source.split('#')[0].trim() === '')) {
     throw fail('"source" must be a string of the form <path>[#<heading>]');
   }
+  for (const key of ['why', 'origin']) {
+    if (fm[key] !== undefined && (typeof fm[key] !== 'string' || fm[key].trim() === '')) {
+      throw fail(`"${key}" must be a non-empty string`);
+    }
+  }
   return {
     id: fm.id.trim(),
     events: fm.events,
     paths: fm.paths ?? [],
     check: fm.check,
     body: (m[2] ?? '').trim(),
+    ...(fm.why !== undefined && { why: fm.why.trim() }),
+    ...(fm.origin !== undefined && { origin: fm.origin.trim() }),
     ...(fm.source !== undefined && { source: fm.source.trim() }),
     file,
   };
@@ -226,6 +235,9 @@ export function loadPieces(dirs, { projectDir = process.cwd(), onWarning = (m) =
         throw new Error(`Duplicate piece id "${piece.id}" in ${file} (already defined in ${seen.get(piece.id)})`);
       }
       seen.set(piece.id, file);
+      if (piece.check && piece.why === undefined) {
+        onWarning(`piece "${piece.id}" has a check but no "why:"; say what goes wrong without it`);
+      }
       if (piece.source !== undefined) {
         const sourced = resolveSource(piece, root, cache, onWarning);
         if (sourced !== undefined) piece.body = [sourced, piece.body].filter(Boolean).join('\n\n');

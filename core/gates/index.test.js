@@ -17,6 +17,19 @@ const write = (rel, text = '{}') => {
   writeFileSync(full, text);
 };
 
+describe('Why line in a failure reason', () => {
+  it('appends "Why: <why>" to a failed check when the piece has one, and nothing when it has none', async () => {
+    write('package.json');
+    const failing = 'node -e "process.exit(1)"';
+    const withWhy = await runChecks([piece({ id: 'a', check: failing, why: 'Broken code ships.' })], ['a.js'], { root });
+    expect(withWhy.decision).toBe('block');
+    expect(withWhy.reason).toContain('Check failed (a)');
+    expect(withWhy.reason.endsWith('\nWhy: Broken code ships.')).toBe(true);
+    const without = await runChecks([piece({ id: 'b', check: failing })], ['a.js'], { root });
+    expect(without.reason).not.toContain('Why:');
+  });
+});
+
 describe('runChecks', () => {
   it('allows with empty results when no checks apply', async () => {
     write('package.json');

@@ -1,6 +1,8 @@
 ---
 id: human-only-actions
 events: [action.requested]
+why: "An agent that merges or deploys by itself removes the last human check before a change reaches production."
+origin: BEP-102
 ---
 Some actions belong to the human alone. The agent never runs them, whatever it has been told is allowed.
 

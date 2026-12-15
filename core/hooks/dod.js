@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { repoName } from '../log.js';
-import { resolveProjectDir, runChecks } from '../gates/index.js';
+import { resolveProjectDir, runChecks, whyLine } from '../gates/index.js';
 import { matchFiles, selectPieces } from '../loader/index.js';
 import { protectedBranches, trailerKey } from './config.js';
 import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
@@ -499,7 +499,7 @@ async function adviseDeferred(ctx, opts, away) {
     for (const r of gate.results) {
       const dir = slash(relative(top, r.dir)) || '.';
       checks.push({ name: r.pieceId, command: r.command, dir, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut, deferred: r.exitCode !== 0 });
-      if (r.exitCode !== 0) lines.push(`Check failed (${r.pieceId}): \`${r.command}\` in ${dir} ${r.timedOut ? 'timed out' : `exited with code ${r.exitCode}`}.\n${tail(r.output, OUTPUT_LINES)}`);
+      if (r.exitCode !== 0) lines.push(`Check failed (${r.pieceId}): \`${r.command}\` in ${dir} ${r.timedOut ? 'timed out' : `exited with code ${r.exitCode}`}.\n${tail(r.output, OUTPUT_LINES)}${whyLine(r)}`);
     }
     if (lines.length === 0) return undefined;
     return { message: `Definition of Done: not blocking, a background subagent (${who}) is still editing the failing files; its own stop will gate them.\n\n${lines.join('\n\n')}`, checks };
@@ -599,7 +599,7 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
           failed = true;
           failures.push(`check:${r.pieceId}:${dir}`);
           const why = r.timedOut ? 'timed out' : `exited with code ${r.exitCode}`;
-          reasons.push(`Check failed (${r.pieceId}): \`${r.command}\` in ${dir} ${why}.\n${tail(r.output, OUTPUT_LINES)}`);
+          reasons.push(`Check failed (${r.pieceId}): \`${r.command}\` in ${dir} ${why}.\n${tail(r.output, OUTPUT_LINES)}${whyLine(r)}`);
         }
         if (!failed && gate.skipped.length === 0) {
           delete packages[u.key]; // re-insert so the newest passes are last when the cache is capped
@@ -619,7 +619,7 @@ async function runDodCore(ctx, opts, session, tracked, touched) {
         if (r.exitCode === 0) continue;
         failures.push(`check:${r.pieceId}:${dir}`);
         const why = r.timedOut ? 'timed out' : `exited with code ${r.exitCode}`;
-        reasons.push(`Check failed (${r.pieceId}): \`${r.command}\` in ${dir} ${why}.\n${tail(r.output, OUTPUT_LINES)}`);
+        reasons.push(`Check failed (${r.pieceId}): \`${r.command}\` in ${dir} ${why}.\n${tail(r.output, OUTPUT_LINES)}${whyLine(r)}`);
       }
     }
 

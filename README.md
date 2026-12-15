@@ -165,6 +165,8 @@ Changed code passes the project's linter before work is called done.
 | `events` | yes | Events the piece applies to. |
 | `paths` | no | Globs matched against changed files. Omitted means the piece applies whatever changed. |
 | `check` | no | Shell command. Exit code 0 passes. Run in the nearest directory holding a `package.json` or `*.csproj`. |
+| `why` | no | One sentence saying what goes wrong without the rule. Shown as a `Why: <why>` line at the end of the failure reason when the piece's `check` fails. A piece with a `check` but no `why` logs a warning (shown once per distinct set, like a bad `source`); text-only pieces do not need one. |
+| `origin` | no | Where the rule came from: an incident, ADR, ticket key or doc (or "general practice"). Informational; the loader keeps it on the piece. Not `source`, which loads text. |
 | `source` | no | `<path>[#<heading>]`: load the guidance text from a markdown file, path relative to the project root (a path outside it is refused). `#<heading>` selects the section from the first heading whose text equals it exactly (after trimming; case-sensitive; headings in fenced code blocks ignored) to the next heading of the same or higher level; without it the whole file minus its frontmatter is used. The piece's own body, if any, follows the sourced text. The project root is `CLAUDE_PROJECT_DIR`, else the outermost repository holding the hook's cwd (a submodule's superproject). A missing file or heading logs a warning, shows a `systemMessage` naming the piece and path once (again only when the set of warnings changes), and falls back to the piece's own body. |
 
 A piece with no `check` is guidance only. Its text reaches the agent through whatever channel the hook type has:
