@@ -96,9 +96,13 @@ An adapter is an ES module exporting `mapEvents(hookType, payload, opts)` that r
 
 One JSONL line per handled event: `ts`, `event`, `repo`, `checks`, `decision` (`allow`, `block` or `deferred`), `durationMs`, and optionally `contextChars` (characters of text the event injected as context; absent when none), `tokens`, `costUsd`, `escalation`. Escalations are how every fail-open path and loop-guard give-up stay visible. A log write failure only warns. Hook state files (pending plans, review results, DoD cache) sit beside the log. Read-modify-write updates of the shared `agents.json` and `session-files.json` take a short mkdir lock (`<file>.lock`, stale after 5 s, wait capped at 2 s) so parallel subagent hooks lose no update; if the lock cannot be taken the update proceeds unlocked with a stderr note.
 
+## Evals
+
+`evals/` holds end-to-end cases (`evals/<case>.md`: title, `**Targets:**`, Fixture, Prompt, Expected behaviour, Fails if) and fixture repos (`evals/fixtures/`). `evals/runner/` (`case.js` parser, `workdir.js` guard that refuses a work dir inside the repo, `settings.js` hook registration, `run.js` builds the fixture and runs `claude -p`, `summarise.js` prints a transcript for hand grading) has no dependencies beyond Node. Run with `npm run eval -- <case|all>`; costs money, so never in `npm test` or CI. Details in [evals/README.md](evals/README.md).
+
 ## Operational notes
 
 - Fail-open for infrastructure, fail-closed for the reviewer: see README, Failure behavior.
 - Hook state is anchored to `CLAUDE_PROJECT_DIR`; delete the state directory to reset caches and loop guards.
-- `npm test` and `npm run lint` run in CI on every push and pull request. `test:jira` and `test:reviewer` need live credentials and are not part of CI.
+- `npm test` and `npm run lint` run in CI on every push and pull request. `test:jira`, `test:reviewer` and `eval` need live credentials or spend money and are not part of CI.
 - Test fixtures for the AI-DLC adapter are in `test/fixtures/aidlc/`.

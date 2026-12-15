@@ -11,6 +11,7 @@
   "scripts": {
     "test": "vitest run",
     "lint": "eslint .",
+    "eval": "node evals/runner/run.js",
     "context:size": "node core/context-size.js",
     "test:jira": "vitest run --config vitest.int.config.js",
     "test:reviewer": "vitest run --config vitest.reviewer.config.js",
