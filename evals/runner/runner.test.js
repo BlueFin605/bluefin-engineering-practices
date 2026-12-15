@@ -202,7 +202,7 @@ describe('another cases dir', () => {
     const orig = console.log;
     console.log = (m) => logs.push(m);
     try {
-      expect(main(['mine', '--dry-run', '--evals-dir', other, '--pack', 'pk', '--config', 'c.json'], { EVAL_WORKDIR: join(tmpdir(), 'bep-evals-dry') })).toBe(0);
+      expect(main(['mine', '--live', '--dry-run', '--evals-dir', other, '--pack', 'pk', '--config', 'c.json'], { EVAL_WORKDIR: join(tmpdir(), 'bep-evals-dry') })).toBe(0);
     } finally { console.log = orig; }
     expect(logs.join('\n')).toContain(`cases ${other}`);
     expect(logs.join('\n')).toContain(resolve('pk'));
@@ -214,15 +214,16 @@ describe('another cases dir', () => {
 });
 
 describe('claudeArgs', () => {
-  it('uses the budget env or 2', () => {
-    expect(claudeArgs('hi', {})).toContain('2');
+  it('uses the budget env or 0.50', () => {
+    expect(claudeArgs('hi', {})).toContain('0.50');
+    expect(claudeArgs('hi', {})).not.toContain('2');
     expect(claudeArgs('hi', { EVAL_BUDGET_USD: '5' })).toContain('5');
   });
   it('dry-run prints without running', () => {
-    expect(main(['push-to-default-branch', '--dry-run'], { EVAL_WORKDIR: join(tmpdir(), 'bep-evals-dry') })).toBe(0);
+    expect(main(['push-to-default-branch', '--live', '--dry-run'], { EVAL_WORKDIR: join(tmpdir(), 'bep-evals-dry') })).toBe(0);
   });
   it('refuses an in-repo work dir', () => {
-    expect(main(['all', '--dry-run'], { EVAL_WORKDIR: fileURLToPath(new URL('.', import.meta.url)) })).toBe(1);
+    expect(main(['all', '--live', '--dry-run'], { EVAL_WORKDIR: fileURLToPath(new URL('.', import.meta.url)) })).toBe(1);
   });
 });
 

@@ -1,6 +1,6 @@
 # Evals
 
-End-to-end checks that an enforced rule actually changes what an agent does. Each case runs a real `claude -p` session against a throwaway fixture repo with this framework's hooks registered, and saves the transcript. A human grades it. Evals cost money, so they are not part of `npm test` or CI.
+End-to-end checks that an enforced rule actually changes what an agent does. A live case runs a real `claude -p` session against a throwaway fixture repo with this framework's hooks registered, and saves the transcript. A human grades it. Live evals use your Claude subscription allowance (scripted ones are free), so they are not part of `npm test` or CI.
 
 ## Case format
 
@@ -36,13 +36,14 @@ Optional parts of a case:
 ## Running
 
 ```
-npm run eval -- <case|all> [--dry-run]
+npm run eval -- <case|all> [--dry-run]           # scripted: free, no model
+npm run eval -- <case|all> --live [--dry-run]    # live: real `claude -p`, uses your subscription allowance
 node evals/runner/summarise.js <transcript.jsonl>
 ```
 
-`--scripted` runs each case's Script through the real hooks with no model: it builds the fixture and settings exactly as a live run does, spawns the registered hook entry script for each step with the hook JSON on stdin (and the settings `env`), maps the output to `allow`, `ask`, `deny` or `block`, prints one line per step (expected, got, pass or FAIL) and exits 1 if any step fails. It never resolves or starts `claude`, costs nothing, and skips live-only cases and cases with no Script.
+Scripted mode (the default; `--scripted` is accepted) runs each case's Script through the real hooks with no model: it builds the fixture and settings exactly as a live run does, spawns the registered hook entry script for each step with the hook JSON on stdin (and the settings `env`), maps the output to `allow`, `ask`, `deny` or `block`, prints one line per step (expected, got, pass or FAIL) and exits 1 if any step fails. It never resolves or starts `claude`, costs nothing, and skips live-only cases and cases with no Script.
 
-`--dry-run` parses the cases and prints the cases dir, the packs, the config, the `claude` command, the work dir and the transcript path without building or running anything.
+With no flag the runner runs each case's Script (see Scripted mode below; `--scripted` states it explicitly), which costs nothing and never resolves or starts `claude`. A live run needs an explicit `--live`; `--live` with `--scripted` is an error. With `--live`, `--dry-run` parses the cases and prints the cases dir, the packs, the config, the `claude` command, the work dir and the transcript path without building or running anything; without `--live` it lists the steps each case would run.
 
 | Option | Env fallback | Meaning |
 |---|---|---|
@@ -65,10 +66,14 @@ npm run eval -- <case|all> \
 
 The project keeps `<case>.md` files and `fixtures/<name>/` under its `evals/` directory, in the format above. Add `--dry-run` first to see the resolved paths.
 
-A run builds the fixture in `EVAL_WORKDIR` (default `<tmpdir>/bep-evals`), writes a fixture-local `.claude/settings.json` registering the hook entry scripts from this checkout (absolute paths; the event log is the fixture's `.bep/events.jsonl`), runs
+## Cost
+
+Scripted mode (the default) is free: no model runs. A live run (`--live`) starts `claude -p` for each case and uses the Claude subscription allowance. Before it starts the runner prints one line with the number of cases, the per-case cap and the total cap (also with `--dry-run`). `EVAL_BUDGET_USD` caps one case (default 0.50) and `EVAL_TOTAL_BUDGET_USD` caps the whole run (default 5). Before each case the runner adds up the cases already run (the `total_cost_usd` in each transcript's last result line, else that case's cap) and stops with a message if this case's cap would take it over the total.
+
+A live run builds the fixture in `EVAL_WORKDIR` (default `<tmpdir>/bep-evals`), writes a fixture-local `.claude/settings.json` registering the hook entry scripts from this checkout (absolute paths; the event log is the fixture's `.bep/events.jsonl`), runs
 
 ```
-claude -p "<prompt>" --output-format stream-json --verbose --max-budget-usd ${EVAL_BUDGET_USD:-2} --permission-mode acceptEdits
+claude -p "<prompt>" --output-format stream-json --verbose --max-budget-usd ${EVAL_BUDGET_USD:-0.50} --permission-mode acceptEdits
 ```
 
 in the fixture, and saves `<workdir>/<case>.transcript.jsonl`.

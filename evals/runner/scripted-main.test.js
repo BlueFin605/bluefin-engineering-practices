@@ -50,12 +50,12 @@ const fake = join(work, process.platform === 'win32' ? 'fake-claude.cmd' : 'fake
 writeFileSync(fake, process.platform === 'win32' ? `@echo ran> "${marker}"\r\n@exit /b 1\r\n` : `#!/bin/sh\necho ran > "${marker}"\nexit 1\n`, { mode: 0o755 });
 
 /** @param {string[]} args */
-function run(args) {
+function run(args, flag = ['--scripted']) {
   const lines = [];
   const orig = console.log;
   console.log = (m) => lines.push(String(m));
   try {
-    return { code: main([...args, '--scripted', '--evals-dir', cases], { EVAL_WORKDIR: work, CLAUDE_BIN: fake }), lines };
+    return { code: main([...args, ...flag, '--evals-dir', cases], { EVAL_WORKDIR: work, CLAUDE_BIN: fake }), lines };
   } finally { console.log = orig; }
 }
 
@@ -77,5 +77,23 @@ describe('main --scripted', () => {
     run(['all']);
     expect(resolveClaudeBin).not.toHaveBeenCalled();
     expect(existsSync(marker)).toBe(false);
+  });
+  it('is the default with no flag: free, and never resolves or spawns the claude binary', () => {
+    const r = run(['good'], []);
+    expect(r.code).toBe(0);
+    expect(r.lines).toEqual(['[good] step 1: expected allow, got allow: pass']);
+    run(['all'], []);
+    expect(resolveClaudeBin).not.toHaveBeenCalled();
+    expect(existsSync(marker)).toBe(false);
+  }, 30000);
+  it('refuses --live with --scripted', () => {
+    const errs = [];
+    const orig = console.error;
+    console.error = (m) => errs.push(String(m));
+    try {
+      expect(run(['good'], ['--live', '--scripted']).code).toBe(2);
+    } finally { console.error = orig; }
+    expect(errs.join('\n')).toContain('--live and --scripted cannot be used together');
+    expect(resolveClaudeBin).not.toHaveBeenCalled();
   });
 });

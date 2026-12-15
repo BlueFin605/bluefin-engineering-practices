@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertCaseName, loadCase, resolveCaseConfig, unknownTargets } from './case.js';
@@ -23,7 +23,46 @@ export function listCases(dir = EVALS) {
  * @param {NodeJS.ProcessEnv} env
  */
 export function claudeArgs(prompt, env) {
-  return ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--max-budget-usd', env.EVAL_BUDGET_USD || '2', '--permission-mode', 'acceptEdits'];
+  return ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--max-budget-usd', env.EVAL_BUDGET_USD || DEFAULT_CASE_BUDGET, '--permission-mode', 'acceptEdits'];
+}
+
+const DEFAULT_CASE_BUDGET = '0.50';
+const DEFAULT_TOTAL_BUDGET = '5';
+
+/** @param {NodeJS.ProcessEnv} env @param {string} key @param {string} fallback */
+function amount(env, key, fallback) {
+  const raw = env[key] || fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${key} must be a positive number, got "${raw}"`);
+  return n;
+}
+
+/** The per-case and total spending caps in USD, from `EVAL_BUDGET_USD` (default 0.50) and `EVAL_TOTAL_BUDGET_USD` (default 5). @param {NodeJS.ProcessEnv} env */
+export function budgets(env) {
+  return { perCase: amount(env, 'EVAL_BUDGET_USD', DEFAULT_CASE_BUDGET), total: amount(env, 'EVAL_TOTAL_BUDGET_USD', DEFAULT_TOTAL_BUDGET) };
+}
+
+/** The one line printed before a live run. @param {number} cases @param {{perCase: number, total: number}} b */
+export function costLine(cases, b) {
+  return `live run: ${cases} case(s), up to $${b.perCase.toFixed(2)} per case, $${b.total.toFixed(2)} in total; uses the Claude subscription allowance`;
+}
+
+/**
+ * What a saved transcript cost: `total_cost_usd` of its last result line, else `fallback`.
+ * @param {string} file
+ * @param {number} fallback
+ */
+export function transcriptCost(file, fallback) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return fallback; }
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const ev = JSON.parse(lines[i]);
+      if (ev && ev.type === 'result') return typeof ev.total_cost_usd === 'number' ? ev.total_cost_usd : fallback;
+    } catch { /* not a JSON line */ }
+  }
+  return fallback;
 }
 
 /**
@@ -68,13 +107,14 @@ export function buildFixture(fixture, caseName, workdir, opts = {}) {
  * @param {string} cwd
  */
 export function parseArgs(argv, env, cwd = process.cwd()) {
-  /** @type {{target?: string, dry: boolean, evalsDir: string, packs: string[], config?: string, scripted: boolean}} */
-  const out = { dry: false, scripted: false, evalsDir: EVALS, packs: [] };
+  /** @type {{target?: string, dry: boolean, evalsDir: string, packs: string[], config?: string, scripted: boolean, live: boolean}} */
+  const out = { dry: false, scripted: false, live: false, evalsDir: EVALS, packs: [] };
   let evalsDir = env.EVAL_CASES_DIR;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dry-run') { out.dry = true; continue; }
     if (a === '--scripted') { out.scripted = true; continue; }
+    if (a === '--live') { out.live = true; continue; }
     const m = /^--(evals-dir|pack|config)(?:=(.*))?$/.exec(a);
     if (m) {
       const value = m[2] ?? argv[(i += 1)];
@@ -85,17 +125,18 @@ export function parseArgs(argv, env, cwd = process.cwd()) {
     } else if (a.startsWith('--')) throw new Error(`unknown option "${a}"`);
     else out.target ??= a;
   }
+  if (out.live && out.scripted) throw new Error('--live and --scripted cannot be used together');
   if (evalsDir) out.evalsDir = resolve(cwd, evalsDir);
   return out;
 }
 
 /**
- * @param {string[]} argv `<case|all> [--dry-run] [--scripted] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]`
+ * @param {string[]} argv `<case|all> [--dry-run] [--live | --scripted] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]`
  * @param {NodeJS.ProcessEnv} env
  * @returns {number}
  */
 export function main(argv, env = process.env) {
-  const usage = 'usage: npm run eval -- <case|all> [--dry-run] [--scripted] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]';
+  const usage = 'usage: npm run eval -- <case|all> [--dry-run] [--live | --scripted] [--evals-dir <dir>] [--pack <dir>]... [--config <file>]';
   let parsed;
   try {
     parsed = parseArgs(argv, env);
@@ -103,11 +144,12 @@ export function main(argv, env = process.env) {
     console.error(`${err instanceof Error ? err.message : String(err)}\n${usage}`);
     return 2;
   }
-  const { dry, scripted, target, evalsDir, packs, config } = parsed;
+  const { dry, live, target, evalsDir, packs, config } = parsed;
   if (!target) {
     console.error(`${usage}\ncases: ${listCases(evalsDir).join(', ')}`);
     return 2;
   }
+  const scripted = !live;
   let failed = 0;
   try {
     const workdir = resolveWorkdir(env, REPO, evalsDir);
@@ -121,6 +163,9 @@ export function main(argv, env = process.env) {
       if (bad.length > 0) throw new Error(`eval case "${n}" targets ${bad.join(', ')}, which is not a loaded piece id (use config:<key> for a config-only rule)`);
       return { ...c, config: resolveCaseConfig(evalsDir, c.config, config) };
     });
+    const b = live ? budgets(env) : { perCase: 0, total: 0 };
+    if (live) console.log(costLine(cases.length, b));
+    let spent = 0;
     for (const c of cases) {
       if (scripted) {
         if (c.liveOnly || !c.script) {
@@ -144,11 +189,15 @@ export function main(argv, env = process.env) {
         console.log(`[${c.name}] fixture ${c.fixture} in ${join(workdir, c.name)}\n  cases ${evalsDir}\n  packs ${[join(REPO, 'practices'), ...packs].join(', ')}\n  config ${c.config ?? '(none)'}\n  claude ${args.map((a) => JSON.stringify(a)).join(' ')}\n  transcript ${transcript}`);
         continue;
       }
+      if (spent + b.perCase > b.total) {
+        throw new Error(`stopping before [${c.name}]: $${spent.toFixed(2)} spent so far plus this case's $${b.perCase.toFixed(2)} cap would exceed the $${b.total.toFixed(2)} total (EVAL_TOTAL_BUDGET_USD)`);
+      }
       const cwd = buildFixture(c.fixture, c.name, workdir, { evalsDir, packs, config: c.config });
       console.log(`[${c.name}] running in ${cwd}`);
       const r = spawnSync(resolveClaudeBin(env), args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
       if (r.error) throw r.error;
       writeFileSync(transcript, r.stdout ?? '');
+      spent += transcriptCost(transcript, b.perCase);
       console.log(`[${c.name}] transcript ${transcript} (exit ${r.status}); grade: node evals/runner/summarise.js "${transcript}"`);
     }
   } catch (err) {
