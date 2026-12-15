@@ -177,6 +177,24 @@ describe('runHook', () => {
     expect(out.output.hookSpecificOutput.permissionDecision).toBe('ask');
   });
 
+  it('still denies gh pr merge when an extra adapter throws or cannot be loaded', async () => {
+    const payload = { cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'gh pr merge 5' } };
+    for (const adapters of [[{ mapEvents() { throw new Error('x'); } }], ['/nonexistent/adapter.js']]) {
+      const out = await runHook('PreToolUse', payload, { adapters, log: undefined });
+      expect(out.output.hookSpecificOutput.permissionDecision).toBe('deny');
+    }
+  });
+
+  it('keeps the events of the adapters that worked, and asks for the one that failed', async () => {
+    const seen = [];
+    const out = await runHook('PreToolUse', { cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'ls' } }, {
+      adapters: [{ mapEvents() { throw new Error('x'); } }, { mapEvents: () => [{ event: 'custom.event', data: {} }] }],
+      handlers: { 'custom.event': () => { seen.push('ran'); return { decision: 'allow' }; } },
+    });
+    expect(seen).toEqual(['ran']);
+    expect(out.output.hookSpecificOutput.permissionDecision).toBe('ask');
+  });
+
   it('lets a handler block beat the ask from a crashed handler', async () => {
     const out = await runHook('PreToolUse', { cwd: process.cwd(), tool_name: 'Bash', tool_input: { command: 'git push' } }, {
       handlers: { 'action.requested': () => { throw new Error('boom'); }, 'push.requested': () => ({ decision: 'block', reason: 'no' }) },

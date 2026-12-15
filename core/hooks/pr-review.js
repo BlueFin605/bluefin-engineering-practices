@@ -44,7 +44,7 @@ function prSizeEnv(ctx, pr) {
 /**
  * @typedef {import('./handlers.js').HandlerContext} HandlerContext
  * @typedef {import('./handlers.js').HandlerResult} HandlerResult
- * @typedef {{hash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], signature?: string, blocks?: number, commentedChecks?: string}} PrState
+ * @typedef {{hash?: string, diffHash?: string, pass?: boolean, findings?: import('../reviewer.js').Finding[], signature?: string, blocks?: number, commentedChecks?: string}} PrState
  */
 
 /** @param {HandlerContext} ctx */
@@ -189,11 +189,14 @@ async function reviewPr(ctx, seen) {
   } catch {
     prBody = undefined;
   }
-  // A description edit changes the hash, so it is re-reviewed.
-  const hash = createHash('sha256').update(fullDiff ?? files.join('\n')).update(prBody === undefined ? '' : `\0${prBody}`).digest('hex');
-
   const reviews = loadState(ctx);
   const prior = reviews[key] ?? {};
+  // A description edit changes the hash, so it is re-reviewed. A description that could not be read is not
+  // an empty one: for the same diff as the stored review, keep the stored hash (and so its result) instead.
+  const diffHash = createHash('sha256').update(fullDiff ?? files.join('\n')).digest('hex');
+  const hash = prBody === undefined && prior.hash !== undefined && prior.diffHash === diffHash
+    ? prior.hash
+    : createHash('sha256').update(fullDiff ?? files.join('\n')).update(prBody === undefined ? '' : `\0${prBody}`).digest('hex');
 
   /**
    * Block, or allow with an escalation once the same block (same PR, same content) has been
@@ -365,7 +368,7 @@ async function reviewPr(ctx, seen) {
   // One comment per review run: check results first, then reviewer findings.
   const posted = post(comment(text));
 
-  const next = { hash, pass, findings: result.findings, ...(checksFailed && posted && { commentedChecks: checkSig }) };
+  const next = { hash, diffHash, pass, findings: result.findings, ...(checksFailed && posted && { commentedChecks: checkSig }) };
   if (!pass || checksFailed) {
     const lead = checksFailed ? `${checksReason}\n\n` : '';
     const body = pass ? text : `${label} review found must-fix problems:\n${mustFix.map((f) => `- [${f.item}] ${f.message}`).join('\n')}\n\nFix them and push again.\n\n${text}`;

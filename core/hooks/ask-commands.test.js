@@ -80,3 +80,48 @@ describe('askCommands matching', () => {
     expect(lines[0]).toMatchObject({ event: 'action.requested', decision: 'ask', reason: 'cdk deploy needs your approval (askCommands)' });
   });
 });
+
+describe('askCommands normalisation', () => {
+  const ASK2 = ['cdk deploy', 'aws cloudformation deploy', 'aws s3 rm', 'deploy-infra.ps1'];
+  const asks = async (command, tool = 'Bash') => decisionOf(await run(command, { askCommands: ASK2 }, tool));
+  it.each([
+    ['Bash', 'pwsh -File configuration/x/deploy-infra.ps1'],
+    ['PowerShell', 'pwsh -File configuration/x/deploy-infra.ps1'],
+    ['PowerShell', 'powershell -ExecutionPolicy Bypass -File x\\deploy-infra.ps1'],
+    ['PowerShell', 'pwsh -NoProfile -File .\\deploy-infra.ps1 -Stack a'],
+    ['Bash', 'powershell -ExecutionPolicy Bypass -File configuration\\app\\deploy-infra.ps1'],
+    ['Bash', 'aws --profile prod cloudformation deploy --stack-name x'],
+    ['Bash', 'aws --region=us-east-1 cloudformation deploy'],
+    ['Bash', 'aws s3 --recursive rm s3://b'],
+    ['Bash', 'aws s3 rm --recursive --exclude "*.log" s3://b'],
+    ['Bash', 'cdk --profile p deploy'],
+    ['Bash', 'cdk -c env=prod deploy'],
+    ['Bash', 'npx cdk deploy'],
+    ['Bash', 'npx --yes cdk@latest deploy'],
+    ['Bash', 'npx -p aws-cdk cdk deploy'],
+    ['Bash', 'npm exec cdk deploy'],
+    ['Bash', 'npm exec -- cdk --profile p deploy'],
+    ['Bash', 'npx cdk --profile p deploy'],
+  ])('asks (%s) for %s', async (tool, command) => {
+    expect(await asks(command, tool)).toBe('ask');
+  });
+  it.each(['aws --profile prod s3 ls', 'cdk --profile p diff', 'npx cdk diff', 'pwsh -File other.ps1', 'pwsh -NoProfile -Command "echo hi"', 'npx prettier --write .'])('still allows %s', async (command) => {
+    expect(await asks(command)).toBeUndefined();
+  });
+  it('denies a human-only command written with flags, wrappers or -File', async () => {
+    const h = { askCommands: undefined, humanOnlyCommands: ['cdk deploy', 'aws cloudformation deploy', 'deploy-infra.ps1'] };
+    for (const [c, tool] of [['npx cdk deploy', 'Bash'], ['cdk --profile p deploy', 'Bash'], ['aws --profile prod cloudformation deploy', 'Bash'], ['pwsh -File a/deploy-infra.ps1', 'PowerShell']]) {
+      expect(decisionOf(await run(c, h, tool))).toBe('deny');
+    }
+  });
+  it('asks for askCommands text hidden in eval or Invoke-Expression', async () => {
+    expect(await asks('eval "cdk deploy"')).toBe('ask');
+    expect(await asks('Invoke-Expression "cdk deploy"', 'PowerShell')).toBe('ask');
+    expect(reasonOf(await run('eval "cdk deploy"', { askCommands: ASK2 }))).toMatch(/cdk deploy needs your approval \(askCommands\)/);
+  });
+  it('allows hidden text that mentions no ask prefix, and denies hidden gh first', async () => {
+    expect(await asks('eval "echo cdk diff"')).toBeUndefined();
+    expect(await asks('eval "cdk deploy-all"')).toBeUndefined();
+    expect(await asks('eval "gh pr merge 5"')).toBe('deny');
+  });
+});

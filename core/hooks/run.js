@@ -238,18 +238,17 @@ export async function runHook(hookType, payload, config = {}) {
 
   /** @type {Array<{event: string, data: Record<string, any>}>} */
   const events = [];
-  try {
-    const adapters = [{ mapEvents: coreMapEvents }, ...(await Promise.all((config.adapters ?? []).map(loadAdapter)))];
-    for (const a of adapters) events.push(...a.mapEvents(hookType, payload, { exec: config.exec, projectDir, deadline, sleep: config.sleep }));
-  } catch (err) {
-    process.stderr.write(`bep: adapter error: ${err.message}\n`);
-    if (hookType === 'PreToolUse') {
-      const reason = askUnchecked(`adapter error: ${err.message}`);
-      log({ event: hookType, repo, checks: [], decision: 'ask', durationMs: 0, escalation: `adapter error: ${err.message}`, reason: truncate(reason, REASON_MAX) });
-      return { output: buildResponse(hookType, { decision: 'ask', reason }), exitCode: 0 };
+  /** Adapters that failed to load or map: the events of the others still run. @type {string[]} */
+  const adapterFaults = [];
+  for (const source of [undefined, ...(config.adapters ?? [])]) {
+    try {
+      const a = source === undefined ? { mapEvents: coreMapEvents } : await loadAdapter(source);
+      events.push(...a.mapEvents(hookType, payload, { exec: config.exec, projectDir, deadline, sleep: config.sleep }));
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`bep: adapter error: ${why}\n`);
+      adapterFaults.push(why);
     }
-    log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `adapter error: ${err.message}` });
-    return { output: null, exitCode: 0 };
   }
 
   const agentCtx = { cwd, projectDir, stateDir, payload };
@@ -289,6 +288,17 @@ export async function runHook(hookType, payload, config = {}) {
   const results = [];
   /** @type {Array<{event: string, data: Record<string, any>, result: HandlerResult}>} */
   const handled = [];
+  // An adapter fault never discards the other adapters' events. On PreToolUse it adds one ask, which
+  // mergeResults ranks below any deny the working adapters produce; elsewhere it is an escalation only.
+  for (const why of adapterFaults) {
+    if (hookType === 'PreToolUse') {
+      const reason = askUnchecked(`adapter error: ${why}`);
+      log({ event: hookType, repo, checks: [], decision: 'ask', durationMs: 0, escalation: `adapter error: ${why}`, reason: truncate(reason, REASON_MAX) });
+      results.push({ decision: 'ask', reason });
+    } else {
+      log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `adapter error: ${why}` });
+    }
+  }
   const notice = jiraProblemNotice(stateDir, config.jiraProblem);
   if (notice) {
     log({ event: hookType, repo, checks: [], decision: 'allow', durationMs: 0, escalation: `jira config problem: ${config.jiraProblem}` });

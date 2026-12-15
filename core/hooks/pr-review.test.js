@@ -202,6 +202,29 @@ describe('pr.changed handler', () => {
     expect(none.seen.input.artifacts.map((a) => a.name)).toEqual(['PR #42 diff']);
   });
 
+  it('re-reviews when the PR description is edited', async () => {
+    const rv = reviewer(PASS);
+    await prChanged(mockGh({ body: 'first' }), rv);
+    await prChanged(mockGh({ body: 'first' }), rv);
+    expect(rv.seen.calls).toBe(1);
+    await prChanged(mockGh({ body: 'second' }), rv);
+    expect(rv.seen.calls).toBe(2);
+  });
+
+  it('reuses the cached review when the description cannot be read for an unchanged diff', async () => {
+    const rv = reviewer(PASS);
+    await prChanged(mockGh({ body: 'first' }), rv);
+    const r = await prChanged(mockGh(), rv); // gh pr view fails
+    expect(r.decision).toBe('allow');
+    expect(rv.seen.calls).toBe(1);
+    // the stored hash is untouched, so the next successful read of the same description still hits the cache
+    await prChanged(mockGh({ body: 'first' }), rv);
+    expect(rv.seen.calls).toBe(1);
+    // and a changed diff is still reviewed when the description cannot be read
+    await prChanged(mockGh({ diff: `${DIFF}+// more\n` }), rv);
+    expect(rv.seen.calls).toBe(2);
+  });
+
   it('passes the repo name and visibility from gh repo view to the reviewer', async () => {
     const gh = mockGh({ repoView: { nameWithOwner: 'acme/widgets', visibility: 'PRIVATE' } });
     const rv = reviewer(PASS);
