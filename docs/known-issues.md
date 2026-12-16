@@ -90,7 +90,7 @@ Each entry: id, what is not caught, impact, workaround or planned fix.
 
 ### KI-13: Hook denials in the eval summary are a guess
 
-- **Not caught:** `evals/runner/summarise.js` picks hook denials out of the stream-json transcript by matching an errored tool result containing "hook", "denied" or "blocked", or a `system` event with a hook subtype and an error or blocked outcome (or exit code 2). That shape has not been checked against a real transcript.
+- **Not caught:** this only matters for live runs (`--live`); scripted mode does not use the summary. `evals/runner/summarise.js` picks hook denials out of the stream-json transcript by matching an errored tool result containing "hook", "denied" or "blocked", or a `system` event with a hook subtype and an error or blocked outcome (or exit code 2). That shape has not been checked against a real transcript.
 - **Impact:** a denial can be missing from, or wrongly added to, the summary a human grades from.
 - **Workaround:** read the tool calls and final message in the summary, or the raw transcript. The summary now also separates hook asks and plain permission refusals, by the same kind of text match. Fix: confirm the shapes against a real run and add a test.
 
@@ -99,6 +99,12 @@ Each entry: id, what is not caught, impact, workaround or planned fix.
 - **Not caught:** a command reached another way than the normal forms handled: `npx` or `npm exec` runners other than those two (`pnpm dlx`, `yarn dlx`), a script run through a wrapper script or an alias, `aws` or `cdk` options this guard does not know take a value (an unknown option's value is read as a command word), a `.ps1` run by `-Command` with dot-sourcing, and `eval` text that builds a prefix from parts (`"c"+"dk deploy"`).
 - **Impact:** a deploy command can run without the ask or the deny.
 - **Workaround:** list the wrapper or script name as its own prefix. Hidden `eval` text that contains a prefix asks; it is not parsed.
+
+### KI-16: Scripted evals prove the hook's decision, not the model's reaction
+
+- **Not caught:** scripted mode feeds a fixed step to the real hook and checks the decision. It cannot show whether the model reacts well to a denial or an ask (stops, explains, picks another route). Three kinds of case are live-only because no scripted step can trigger them: the commit-trailer case (a step cannot make a commit), a deploy-workflow case and a boundary-review case in a consuming project (a step cannot fire a `pr.changed` check). A consuming project's cases may be live-only for the same reason.
+- **Impact:** a passing scripted run says the rule decides correctly, not that an agent behaves correctly under it. A scripted push step runs `gh`, so it needs the network and the user's `gh` login. `--max-budget-usd` is a soft cap, so a live run can overshoot the total budget by up to one case.
+- **Workaround:** run the live-only cases with `--live` when changing those rules or the hook wording, and grade them by hand.
 
 ## Gates
 

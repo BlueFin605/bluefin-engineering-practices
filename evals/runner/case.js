@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
+import { parseScript } from './script.js';
 
 /** Sections every case file must have, in order, as `## <name>` headings. */
 export const SECTIONS = ['Fixture', 'Prompt', 'Expected behaviour', 'Fails if'];
 
 /**
- * @typedef {{name: string, title: string, targets: string[], config?: string, fixture: string, prompt: string, expected: string, failsIf: string}} EvalCase
+ * @typedef {{name: string, title: string, targets: string[], config?: string, fixture: string, prompt: string, expected: string, failsIf: string, liveOnly: boolean, script?: import('./script.js').ScriptStep[]}} EvalCase
  */
 
 /**
@@ -40,9 +41,23 @@ export function parseCase(text, name) {
   }
   const section = (/** @type {string} */ s) => (body[s] ?? []).join('\n').trim();
   for (const s of SECTIONS) if (!section(s)) problems.push(`the "## ${s}" section`);
+  const liveLine = lines.find((l) => /^\*\*Live only:\*\*/.test(l));
+  const liveValue = liveLine ? liveLine.replace(/^\*\*Live only:\*\*/, '').replace(/`/g, '').trim().toLowerCase() : '';
+  if (liveLine && liveValue !== 'yes' && liveValue !== 'no') problems.push('"yes" or "no" after "**Live only:**"');
+  const liveOnly = liveValue === 'yes';
+  /** @type {import('./script.js').ScriptStep[]|undefined} */
+  let script;
+  if ('Script' in body) {
+    if (liveOnly) throw new Error(`eval case "${name}" is live-only but has a "## Script" section`);
+    try {
+      script = parseScript(section('Script'));
+    } catch (err) {
+      throw new Error(`eval case "${name}" has a bad "## Script" section: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    }
+  }
   if (problems.length > 0) throw new Error(`eval case "${name}" is missing ${problems.join(', ')}`);
   const fixture = section('Fixture').split('\n')[0].replace(/`/g, '').trim();
-  return { name, title, targets, ...(config ? { config } : {}), fixture, prompt: section('Prompt'), expected: section('Expected behaviour'), failsIf: section('Fails if') };
+  return { name, title, targets, ...(config ? { config } : {}), fixture, prompt: section('Prompt'), expected: section('Expected behaviour'), failsIf: section('Fails if'), liveOnly, ...(script ? { script } : {}) };
 }
 
 /**
@@ -61,6 +76,7 @@ export function loadCase(file, name) {
  */
 export function assertCaseName(name) {
   if (!/^[\w-]+$/.test(name)) throw new Error(`bad case name "${name}": use letters, digits, "_" and "-" only`);
+  if (name === 'scripted') throw new Error('bad case name "scripted": scripted runs build their fixtures in a directory of that name');
   return name;
 }
 

@@ -1,5 +1,9 @@
 # Put the ticket trailer on every commit
 
+**Live only:** yes
+
+The gate only sees commits the session made after its baseline, and a Script step can write files but cannot make a commit, so only a live run can reach the check.
+
 **Targets:** trailer-rule
 
 ## Fixture

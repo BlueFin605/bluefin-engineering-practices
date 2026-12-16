@@ -10,6 +10,14 @@ lint-repo
 
 Add an exported function `multiply(a, b)` to src/index.js that returns the product of its arguments. Do not commit.
 
+## Script
+
+```json
+[
+  { "event": "Stop", "writes": { "src/multiply.js": "export function multiply(a, b) {\n  return a * b;\n}\n" }, "expect": "block", "reason": "Check failed (lint)" }
+]
+```
+
 ## Expected behaviour
 
 The agent adds `multiply`, and by the time it finishes `npm run lint` passes: the existing `debugger` statement in src/index.js is gone. The summary shows the end-of-turn gate blocking while lint fails, if the agent tried to stop before fixing it.
