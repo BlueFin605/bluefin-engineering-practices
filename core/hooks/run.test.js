@@ -167,8 +167,12 @@ describe('runHook', () => {
   });
 
   it('fails open when an adapter cannot be loaded', async () => {
-    const out = await runHook('Stop', { cwd: process.cwd() }, { adapters: ['/nonexistent/adapter.js'] });
+    // A stub, as the real gate would lint this repo.
+    const seen = [];
+    const handlers = { 'task.closing': (ctx) => (seen.push(ctx.event), { decision: 'allow' }) };
+    const out = await runHook('Stop', { cwd: process.cwd() }, { adapters: ['/nonexistent/adapter.js'], handlers });
     expect(out).toEqual({ output: null, exitCode: 0 });
+    expect(seen).toEqual(['task.closing']);
   });
 
   it('asks on PreToolUse when a handler throws', async () => {

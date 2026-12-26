@@ -135,7 +135,7 @@ function stdoutOf(response) {
  *   first, including those inside substitutions; `hidden` is text that runs but could not be parsed, such as `eval` arguments;
  *   `computed` is a command whose program is a variable; `parseError` when the line could not be parsed at all),
  *   which the human-only check may deny.
- * - `PostToolUse` Bash running `gh pr create` (one event for each URL it printed), or `git push` on a branch with an open PR,
+ * - `PostToolUse` Bash running `gh pr create` (one event for each URL printed; `unavailable` when the URLs do not match the number created), or `git push` on a branch with an open PR,
  *   becomes `pr.changed {repoDir, pr, url}`. The PR can be in another repo than `repoDir`: `url` says which. Never throws. Transient `gh` failures are retried; a branch with no PR emits
  *   nothing, but any other `gh` failure emits `pr.changed {repoDir, unavailable: reason}` so the handler can say the review was skipped.
  *
@@ -204,12 +204,16 @@ export function mapEvents(hookType, payload, opts = {}) {
       const urls = new Map((lines.length > 0 ? lines : first ? [first] : []).map((m) => [m[0].trim(), Number(m[2])]));
       const creates = findCreateCommands(command, cwd, { dialect });
       if (urls.size > 0) {
-        // When the counts differ it is not known which command made which, and the handler checks the repo of the directory anyway.
-        return [...urls].map(([url, pr], i) => ({ event: 'pr.changed', data: { repoDir: (creates.length === urls.size ? creates[i] : found).dir, pr, url } }));
+        const mismatch = { event: 'pr.changed', data: { repoDir: found.dir, unavailable: `the output has ${urls.size} pull request URL${urls.size > 1 ? 's' : ''} for ${creates.length} gh pr create` } };
+        // Another command printed some of them, and a review comments on what it reviews.
+        if (urls.size > creates.length) return [mismatch];
+        const events = [...urls].map(([url, pr], i) => ({ event: 'pr.changed', data: { repoDir: (creates.length === urls.size ? creates[i] : found).dir, pr, url } }));
+        return urls.size < creates.length ? [...events, mismatch] : events;
       }
       // The branch checked out here says nothing about a pull request in another repo.
-      if (found.otherRepo) return [{ event: 'pr.changed', data: { repoDir: found.dir, unavailable: 'gh pr create named another repo and printed no URL' } }];
-      return prChanged(found.dir, exec, opts);
+      const others = creates.filter((c) => c.otherRepo).map((c) => ({ event: 'pr.changed', data: { repoDir: c.dir, unavailable: 'gh pr create named another repo and printed no URL' } }));
+      const dirsHere = [...new Set(creates.filter((c) => !c.otherRepo).map((c) => c.dir))];
+      return [...dirsHere.flatMap((dir) => prChanged(dir, exec, opts)), ...others];
     }
     // One pr.changed per directory: pushes from the same directory share a branch and so a pull request;
     // deleting a branch changes no pull request.

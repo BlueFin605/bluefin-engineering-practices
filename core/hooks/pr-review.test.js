@@ -509,6 +509,23 @@ describe('pr.changed repo', () => {
     expect(r.systemMessage).toContain('acme/widgets');
   });
 
+  it("leaves the audit of this folder's repo out of the comment on another repo's PR", async () => {
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, 'repo-audit.json'), JSON.stringify({ repos: { [root]: { at: Date.now(), ok: false, failures: [{ pieceId: 'repo-protection', output: 'no CODEOWNERS' }] } } }));
+    const gh = mockGh();
+    await prChanged(gh, reviewer(PASS), { git: remote('acme/home') });
+    expect(gh.comments[0].body).not.toContain('no CODEOWNERS');
+  });
+
+  it('runs the checks when the folder has no remotes, and also says so when git cannot list them', async () => {
+    const none = await prChanged(mockGh(), reviewer(PASS), { pieces: failing, git: (args) => (args[0] === 'remote' ? '' : root) });
+    expect(none.reason).toContain('Check failed (pr-size)');
+    expect(none.escalation).toBeUndefined();
+    const broken = await prChanged(mockGh(), reviewer(PASS), { pieces: failing, git: (args) => { if (args[0] === 'remote') throw new Error('git broke'); return root; } });
+    expect(broken.reason).toContain('Check failed (pr-size)');
+    expect(broken.escalation).toContain('git broke');
+  });
+
   it('runs the checks when any remote is the repo of the PR, whatever its case or form', async () => {
     for (const git of [remote('Acme/Widgets'), (args) => (args[0] === 'remote' ? 'origin\tgit@github.com:me/widgets.git (fetch)\nupstream\tgit@github.com:acme/widgets.git (fetch)\n' : root)]) {
       const r = await prChanged(mockGh(), reviewer(PASS), { pieces: failing, git });

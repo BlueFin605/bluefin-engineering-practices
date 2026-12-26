@@ -99,16 +99,18 @@ function repoInfo(gh, seen, slug) {
 }
 
 /**
- * True unless the remotes of the checkout at `dir` show that it is of another repo. No readable remotes means no reason to doubt it.
+ * True unless the remotes of the checkout at `dir` show that it is of another repo. No remotes means no reason to doubt it.
  * @param {HandlerContext} ctx @param {string} dir @param {string|undefined} slug `owner/repo` of the PR
+ * @param {(why: string) => void} onError Told when git could not list the remotes.
  * @returns {boolean}
  */
-function isCheckoutOf(ctx, dir, slug) {
+function isCheckoutOf(ctx, dir, slug, onError) {
   if (!slug) return true;
   try {
     const remotes = [...(ctx.git ?? defaultGit)(['remote', '-v'], dir).matchAll(/[/:]([^/:\s]+\/[^/\s]+?)(?:\.git)?\/?\s+\((?:fetch|push)\)/g)].map((m) => m[1].toLowerCase());
     return remotes.length === 0 || remotes.includes(slug.toLowerCase());
-  } catch {
+  } catch (err) {
+    onError(msg(err));
     return true;
   }
 }
@@ -165,7 +167,6 @@ async function reviewPr(ctx, seen) {
   // A number means nothing outside its own repo, and the command may have run in another: `gh` takes the URL instead.
   const slug = slugOfPrUrl(url);
   const target = slug ? String(url) : String(pr);
-  const isCheckout = isCheckoutOf(ctx, repoDir, slug);
   const askOwner = ctx.escalateTo ?? 'ask the human owner';
 
   /** @type {string[]} */
@@ -241,6 +242,7 @@ async function reviewPr(ctx, seen) {
   };
 
   // The checks run on files on disk, so only in a checkout of the PR's own repo.
+  const isCheckout = isCheckoutOf(ctx, repoDir, slug, (why) => escalations.push(`${label} checks ran without confirming that this folder is a checkout of ${slug}: ${why}`));
   const notChecked = isCheckout ? undefined : `${label} checks were not run: this folder is not a checkout of ${slug}. Push from one to run them.`;
   if (notChecked) {
     escalations.push(notChecked);
