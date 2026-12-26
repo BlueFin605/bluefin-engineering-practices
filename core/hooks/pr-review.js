@@ -8,7 +8,7 @@ import { renderContext, selectPieces } from '../loader/index.js';
 import { reviewWithConfirmation, DEFAULT_TIMEOUT_MS } from '../reviewer.js';
 import { readJson, stateDirOf, writeJsonAtomic } from '../state.js';
 import { prSizeSettings } from './config.js';
-import { defaultExec } from './core-adapter.js';
+import { defaultExec, slugOfPrUrl } from './core-adapter.js';
 import { logFindings, repoFromSlug, repoOf } from '../log.js';
 import { defaultGit, runDod } from './dod.js';
 import { DEFAULT_CHECK_TIMEOUT_MS, MIN_REVIEW_MS, remaining } from './limits.js';
@@ -83,17 +83,35 @@ export function formatPrFindings(pr, findings, pass, note) {
  * (which the reviewer treats as public). Single attempt, short timeout.
  * @param {(args: string[], timeout?: number) => string} gh
  * @param {{name?: string}} seen Receives the bare repo name.
+ * @param {string} [slug] `owner/repo`; the repo of the folder when it is not known.
  * @returns {import('../reviewer.js').RepoInfo}
  */
-function repoInfo(gh, seen) {
+function repoInfo(gh, seen, slug) {
   try {
-    const j = JSON.parse(gh(['repo', 'view', '--json', 'nameWithOwner,visibility'], REPO_TIMEOUT_MS));
+    const j = JSON.parse(gh(['repo', 'view', ...(slug ? [slug] : []), '--json', 'nameWithOwner,visibility'], REPO_TIMEOUT_MS));
     if (typeof j?.nameWithOwner === 'string') seen.name = repoFromSlug(j.nameWithOwner) ?? seen.name;
     const visibility = typeof j?.visibility === 'string' ? j.visibility.toUpperCase() : '';
     if (!['PUBLIC', 'PRIVATE', 'INTERNAL'].includes(visibility)) return { name: typeof j?.nameWithOwner === 'string' ? j.nameWithOwner : 'unknown', visibility: 'unknown' };
     return { name: typeof j.nameWithOwner === 'string' ? j.nameWithOwner : 'unknown', visibility: /** @type {'PUBLIC'|'PRIVATE'|'INTERNAL'} */ (visibility) };
   } catch {
     return { name: 'unknown', visibility: 'unknown' };
+  }
+}
+
+/**
+ * True unless the remotes of the checkout at `dir` show that it is of another repo. No remotes means no reason to doubt it.
+ * @param {HandlerContext} ctx @param {string} dir @param {string|undefined} slug `owner/repo` of the PR
+ * @param {(why: string) => void} onError Told when git could not list the remotes.
+ * @returns {boolean}
+ */
+function isCheckoutOf(ctx, dir, slug, onError) {
+  if (!slug) return true;
+  try {
+    const remotes = [...(ctx.git ?? defaultGit)(['remote', '-v'], dir).matchAll(/[/:]([^/:\s]+\/[^/\s]+?)(?:\.git)?\/?\s+\((?:fetch|push)\)/g)].map((m) => m[1].toLowerCase());
+    return remotes.length === 0 || remotes.includes(slug.toLowerCase());
+  } catch (err) {
+    onError(msg(err));
+    return true;
   }
 }
 
@@ -113,7 +131,7 @@ function skipped(label, why) {
 
 /**
  * pr.changed handler: {@link reviewPr} plus the repo the PR belongs to (its `nameWithOwner` repo name from
- * `gh`, else the real repo containing `repoDir`).
+ * `gh`, else the one in its URL, else the real repo containing `repoDir`).
  * @param {HandlerContext} ctx
  * @returns {Promise<HandlerResult>}
  */
@@ -121,7 +139,7 @@ export async function prChanged(ctx) {
   /** @type {{name?: string}} */
   const seen = {};
   const result = await reviewPr(ctx, seen);
-  const name = seen.name ?? (typeof ctx.data.repoDir === 'string' ? repoOf(ctx.data.repoDir) : null);
+  const name = seen.name ?? repoFromSlug(slugOfPrUrl(ctx.data.url) ?? '') ?? (typeof ctx.data.repoDir === 'string' ? repoOf(ctx.data.repoDir) : null);
   return name ? { ...result, repos: [name] } : result;
 }
 
@@ -146,12 +164,15 @@ async function reviewPr(ctx, seen) {
   const ghRead = (/** @type {string[]} */ args) => execWithRetry(exec, 'gh', args, repoDir, { deadline: ctx.deadline, sleep: ctx.sleep });
   const key = typeof url === 'string' && url ? url : `${repoDir}#${pr}`;
   const label = `PR #${pr}`;
+  // A number means nothing outside its own repo, and the command may have run in another: `gh` takes the URL instead.
+  const slug = slugOfPrUrl(url);
+  const target = slug ? String(url) : String(pr);
   const askOwner = ctx.escalateTo ?? 'ask the human owner';
 
   /** @type {string[]} */
   let files;
   try {
-    files = ghRead(['pr', 'diff', String(pr), '--name-only']).split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
+    files = ghRead(['pr', 'diff', target, '--name-only']).split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
   } catch (err) {
     return { decision: 'allow', ...skipped(label, `cannot list changed files: ${msg(err)}`) };
   }
@@ -176,7 +197,7 @@ async function reviewPr(ctx, seen) {
   /** @type {string|undefined} */
   let diffError;
   try {
-    fullDiff = ghRead(['pr', 'diff', String(pr)]);
+    fullDiff = ghRead(['pr', 'diff', target]);
   } catch (err) {
     diffError = msg(err);
   }
@@ -184,7 +205,7 @@ async function reviewPr(ctx, seen) {
   /** @type {string|undefined} */
   let prBody;
   try {
-    const j = JSON.parse(ghRead(['pr', 'view', String(pr), '--json', 'body']));
+    const j = JSON.parse(ghRead(['pr', 'view', target, '--json', 'body']));
     if (typeof j?.body === 'string') prBody = j.body;
   } catch {
     prBody = undefined;
@@ -220,8 +241,17 @@ async function reviewPr(ctx, seen) {
     return finish({ decision: 'block', reason, ...extra });
   };
 
+  // The checks run on files on disk, so only in a checkout of the PR's own repo.
+  const isCheckout = isCheckoutOf(ctx, repoDir, slug, (why) => escalations.push(`${label} checks ran without confirming that this folder is a checkout of ${slug}: ${why}`));
+  const notChecked = isCheckout ? undefined : `${label} checks were not run: this folder is not a checkout of ${slug}. Push from one to run them.`;
+  if (notChecked) {
+    escalations.push(notChecked);
+    messages.push(notChecked);
+  }
+
   // 1. The task.closing checks, cached by the content of the PR's files (own loop guard).
-  const dod = await runDod(ctx, { stateFile: 'dod-pr.json', repo: { dir: repoDir, files } });
+  /** @type {HandlerResult} */
+  const dod = isCheckout ? await runDod(ctx, { stateFile: 'dod-pr.json', repo: { dir: repoDir, files } }) : { decision: 'allow' };
   checks.push(...(dod.checks ?? []));
   if (dod.escalation) escalations.push(dod.escalation);
   if (dod.systemMessage) messages.push(dod.systemMessage);
@@ -237,7 +267,7 @@ async function reviewPr(ctx, seen) {
 
   // 2. pr.changed pieces: those with a check run now; the rest become checklist items.
   const pieces = selectPieces(ctx.getPieces(), { event: 'pr.changed', changedFiles: files });
-  const checked = pieces.filter((p) => p.check);
+  const checked = isCheckout ? pieces.filter((p) => p.check) : [];
   if (checked.length > 0) {
     try {
       const root = resolve((ctx.git ?? defaultGit)(['rev-parse', '--show-toplevel'], repoDir).trim());
@@ -271,7 +301,7 @@ async function reviewPr(ctx, seen) {
   let advisory = '';
   try {
     const top = resolve((ctx.git ?? defaultGit)(['rev-parse', '--show-toplevel'], repoDir).trim());
-    const text = auditAdvisory(ctx, top);
+    const text = isCheckout ? auditAdvisory(ctx, top) : '';
     if (text) advisory = `\n\n${text}`;
   } catch {
     // No repo root, no advisory.
@@ -282,7 +312,7 @@ async function reviewPr(ctx, seen) {
     try {
       const file = join(dir, 'comment.md');
       writeFileSync(file, text + advisory + '\n');
-      gh(['pr', 'comment', String(pr), '--body-file', file], COMMENT_TIMEOUT_MS);
+      gh(['pr', 'comment', target, '--body-file', file], COMMENT_TIMEOUT_MS);
       return true;
     } catch (err) {
       escalations.push(`could not post the ${label} review comment: ${msg(err)}`);
@@ -301,7 +331,7 @@ async function reviewPr(ctx, seen) {
   const limit = ctx.prDiffLimit ?? DEFAULT_PR_DIFF_LIMIT;
   const truncated = fullDiff.length > limit;
   const diff = truncated ? fullDiff.slice(0, limit) : fullDiff;
-  const note = truncated ? `Diff truncated: reviewed the first ${limit} of ${fullDiff.length} characters.` : undefined;
+  const note = [truncated && `Diff truncated: reviewed the first ${limit} of ${fullDiff.length} characters.`, notChecked].filter(Boolean).join('\n') || undefined;
 
   // A cached reviewer result is reused when only the check results change; a changed set of
   // failing checks gets one fresh comment (the earlier comment shows the old check results).
@@ -336,7 +366,7 @@ async function reviewPr(ctx, seen) {
   const textual = pieces.filter((p) => !p.check && p.body);
   if (textual.length > 0) checklist += `\n\n# Additional checklist items\n\n${renderContext(textual)}`;
   const result = await reviewWithConfirmation(
-    { kind: 'pull-request', repo: repoInfo(gh, seen), checklist, artifacts: [
+    { kind: 'pull-request', repo: repoInfo(gh, seen, slug), checklist, artifacts: [
       ...(prBody === undefined ? [] : [{ name: `${label} description`, text: prBody.trim() || '(empty)' }]),
       { name: `${label} diff${truncated ? ' (truncated)' : ''}`, text: diff },
     ] },

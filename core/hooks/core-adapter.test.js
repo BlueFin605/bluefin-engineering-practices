@@ -25,6 +25,49 @@ describe('mapEvents pr.changed', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('maps every pull request that was created, each with the directory it was created from', () => {
+    const { exec } = mockExec('');
+    const other = 'https://github.com/acme/other/pull/9';
+    const created = (command) => mapEvents('PostToolUse', bash(command, { tool_response: { stdout: `pushed\n${URL}\nsee ${URL}0 too\n${other}\r\n` } }), { exec }).map((e) => e.data);
+    expect(created('gh pr create --fill; cd sub && gh pr create --fill')).toEqual([
+      { repoDir: CWD, pr: 42, url: URL },
+      { repoDir: resolve(CWD, 'sub'), pr: 9, url: other },
+    ]);
+  });
+
+  it('does not guess from the branch here when create named another repo and printed no URL', () => {
+    for (const repo of ['-R acme/other', '--repo acme/other', '--repo=acme/other']) {
+      const { exec, calls } = mockExec(view({ number: 7, url: URL, state: 'OPEN' }));
+      const events = mapEvents('PostToolUse', bash(`gh pr create ${repo} --fill`), { exec });
+      expect(events).toEqual([{ event: 'pr.changed', data: { repoDir: CWD, unavailable: expect.stringContaining('no URL') } }]);
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  it('reviews none when the output has more pull requests than were created, and says so', () => {
+    const { exec, calls } = mockExec('');
+    const stdout = `${URL}\nhttps://github.com/acme/widgets/pull/41\n`;
+    const events = mapEvents('PostToolUse', bash('gh pr create --fill; gh pr list --json url', { tool_response: { stdout } }), { exec });
+    expect(events).toEqual([{ event: 'pr.changed', data: { repoDir: CWD, unavailable: expect.stringContaining('2 pull request URLs for 1') } }]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reports a pull request whose URL is missing next to one that was printed', () => {
+    const { exec } = mockExec('');
+    const events = mapEvents('PostToolUse', bash('gh pr create --fill; cd sub; gh pr create --fill', { tool_response: { stdout: `${URL}\n` } }), { exec });
+    expect(events.map((e) => e.data)).toEqual([
+      { repoDir: CWD, pr: 42, url: URL },
+      { repoDir: CWD, unavailable: expect.stringContaining('1 pull request URL for 2') },
+    ]);
+  });
+
+  it('looks at each create when none printed a URL', () => {
+    const { exec, calls } = mockExec(view({ number: 7, url: URL, state: 'OPEN' }));
+    const events = mapEvents('PostToolUse', bash('gh pr create --fill; gh pr create -R acme/other --fill'), { exec });
+    expect(events.map((e) => e.data)).toEqual([{ repoDir: CWD, pr: 7, url: URL }, { repoDir: CWD, unavailable: expect.stringContaining('no URL') }]);
+    expect(calls).toHaveLength(1);
+  });
+
   it('falls back to gh pr view when create printed no URL', () => {
     const { exec, calls } = mockExec(view({ number: 7, url: 'https://github.com/acme/widgets/pull/7', state: 'OPEN' }));
     const events = mapEvents('PostToolUse', bash('gh pr create --fill'), { exec });

@@ -26,6 +26,11 @@ const NO_PR = /no pull requests? found/i;
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 
 const PR_URL = /https:\/\/[^\s/]+\/([^\s/]+\/[^\s/]+)\/pull\/(\d+)/;
+/** `gh pr create` prints the URL of the new pull request on a line of its own. */
+const PR_URL_LINE = new RegExp(`^${PR_URL.source}\\s*$`, 'gm');
+
+/** `owner/repo` in a pull request URL. @param {unknown} url @returns {string|undefined} */
+export const slugOfPrUrl = (url) => (typeof url === 'string' ? PR_URL.exec(url)?.[1] : undefined);
 
 /** `git push` options that take the next word as their value (when not written `--opt=value`). */
 const PUSH_VALUE_OPTIONS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
@@ -91,13 +96,23 @@ function parsePush(c) {
  * @param {string} command
  * @param {string} cwd
  * @param {{dialect?: import('./git-command.js').Dialect}} [opts] Shell dialect: `powershell` for the PowerShell tool.
- * @returns {{kind: 'create', dir: string}|PushCommand|undefined} `create` wins over `push`; of several pushes the first is returned (see `findPushCommands` for all).
+ * @returns {CreateCommand|PushCommand|undefined} `create` wins over `push`; of several the first is returned (see `findCreateCommands` and `findPushCommands` for all).
  */
 export function findPrCommand(command, cwd, opts = {}) {
-  for (const c of shellCommands(command, cwd, opts)) {
-    if (c.program === 'gh' && c.args[0] === 'pr' && c.args[1] === 'create') return { kind: 'create', dir: c.dir };
-  }
-  return findPushCommands(command, cwd, opts)[0];
+  return findCreateCommands(command, cwd, opts)[0] ?? findPushCommands(command, cwd, opts)[0];
+}
+
+/** @typedef {{kind: 'create', dir: string, otherRepo?: boolean}} CreateCommand `otherRepo` when it names a repo with `-R` / `--repo`. */
+
+/**
+ * Every `gh pr create` in the command, in order.
+ * @param {string} command @param {string} cwd @param {{dialect?: import('./git-command.js').Dialect}} [opts]
+ * @returns {CreateCommand[]}
+ */
+function findCreateCommands(command, cwd, opts = {}) {
+  return shellCommands(command, cwd, opts)
+    .filter((c) => c.program === 'gh' && c.args[0] === 'pr' && c.args[1] === 'create')
+    .map((c) => ({ kind: 'create', dir: c.dir, ...(c.args.some((a) => /^(-R|--repo(=|$))/.test(a)) && { otherRepo: true }) }));
 }
 
 /** @param {unknown} response Bash tool_response @returns {string} */
@@ -120,8 +135,8 @@ function stdoutOf(response) {
  *   first, including those inside substitutions; `hidden` is text that runs but could not be parsed, such as `eval` arguments;
  *   `computed` is a command whose program is a variable; `parseError` when the line could not be parsed at all),
  *   which the human-only check may deny.
- * - `PostToolUse` Bash running `gh pr create`, or `git push` on a branch with an open PR,
- *   becomes `pr.changed {repoDir, pr, url}`. Never throws. Transient `gh` failures are retried; a branch with no PR emits
+ * - `PostToolUse` Bash running `gh pr create` (one event for each URL printed; `unavailable` when the URLs do not match the number created), or `git push` on a branch with an open PR,
+ *   becomes `pr.changed {repoDir, pr, url}`. The PR can be in another repo than `repoDir`: `url` says which. Never throws. Transient `gh` failures are retried; a branch with no PR emits
  *   nothing, but any other `gh` failure emits `pr.changed {repoDir, unavailable: reason}` so the handler can say the review was skipped.
  *
  * @param {string} hookType `Stop`, `PostToolUse` or `PreToolUse`.
@@ -183,9 +198,22 @@ export function mapEvents(hookType, payload, opts = {}) {
     const found = findPrCommand(command, cwd, { dialect });
     if (!found) return requested;
     if (found.kind === 'create') {
-      const m = PR_URL.exec(stdoutOf(payload.tool_response));
-      if (m) return [{ event: 'pr.changed', data: { repoDir: found.dir, pr: Number(m[2]), url: m[0] } }];
-      return prChanged(found.dir, exec, opts);
+      const stdout = stdoutOf(payload.tool_response);
+      const lines = [...stdout.matchAll(PR_URL_LINE)];
+      const first = PR_URL.exec(stdout);
+      const urls = new Map((lines.length > 0 ? lines : first ? [first] : []).map((m) => [m[0].trim(), Number(m[2])]));
+      const creates = findCreateCommands(command, cwd, { dialect });
+      if (urls.size > 0) {
+        const mismatch = { event: 'pr.changed', data: { repoDir: found.dir, unavailable: `the output has ${urls.size} pull request URL${urls.size > 1 ? 's' : ''} for ${creates.length} gh pr create` } };
+        // Another command printed some of them, and a review comments on what it reviews.
+        if (urls.size > creates.length) return [mismatch];
+        const events = [...urls].map(([url, pr], i) => ({ event: 'pr.changed', data: { repoDir: (creates.length === urls.size ? creates[i] : found).dir, pr, url } }));
+        return urls.size < creates.length ? [...events, mismatch] : events;
+      }
+      // The branch checked out here says nothing about a pull request in another repo.
+      const others = creates.filter((c) => c.otherRepo).map((c) => ({ event: 'pr.changed', data: { repoDir: c.dir, unavailable: 'gh pr create named another repo and printed no URL' } }));
+      const dirsHere = [...new Set(creates.filter((c) => !c.otherRepo).map((c) => c.dir))];
+      return [...dirsHere.flatMap((dir) => prChanged(dir, exec, opts)), ...others];
     }
     // One pr.changed per directory: pushes from the same directory share a branch and so a pull request;
     // deleting a branch changes no pull request.

@@ -165,7 +165,7 @@ describe('pr.changed handler', () => {
     expect(rv.seen.input.checklist).toContain('## Practice: public-private-boundary');
     expect(rv.seen.input.checklist).not.toContain('unrelated-docs');
     expect(gh.comments).toHaveLength(1);
-    expect(gh.comments[0].pr).toBe('42');
+    expect(gh.comments[0].pr).toBe(URL);
     expect(gh.comments[0].body).toContain('Code review of PR #42: PASS');
     expect(r.tokens).toBe(900);
   });
@@ -231,7 +231,7 @@ describe('pr.changed handler', () => {
     await prChanged(gh, rv);
     expect(rv.seen.input.repo).toEqual({ name: 'acme/widgets', visibility: 'PRIVATE' });
     const call = gh.calls.find((c) => c.args[0] === 'repo');
-    expect(call.args).toEqual(['repo', 'view', '--json', 'nameWithOwner,visibility']);
+    expect(call.args).toEqual(['repo', 'view', 'acme/widgets', '--json', 'nameWithOwner,visibility']);
     expect(call.timeout).toBeGreaterThan(0);
   });
 
@@ -478,11 +478,60 @@ describe('pr.changed repo', () => {
     expect(r.repos).toEqual(['widgets']);
   });
 
-  it('falls back to the repo containing repoDir when gh cannot say', async () => {
+  it('falls back to the repo in the URL, then to the one containing repoDir, when gh cannot say', async () => {
     mkdirSync(join(root, '.git'));
+    expect((await prChanged(mockGh(), reviewer(PASS))).repos).toEqual(['widgets']);
+    expect((await prChanged(mockGh(), reviewer(PASS), { data: { url: undefined } })).repos).toEqual([root.split('/').pop()]);
+  });
+
+  /** git in a checkout whose remote is `slug`. */
+  const remote = (slug) => (args) => (args[0] === 'remote' ? `origin\thttps://github.com/${slug}.git (fetch)\norigin\thttps://github.com/${slug}.git (push)\n` : root);
+  const failing = [piece('unit-tests', { events: ['task.closing'], paths: ['**/*.js'], check: FAILING_CHECK }), piece('pr-size', { check: FAILING_CHECK })];
+
+  it('asks gh about the PR by its URL, so the folder it ran in does not matter', async () => {
+    const gh = mockGh({ body: 'x' });
+    await prChanged(gh, reviewer(PASS));
+    const targets = gh.calls.filter((c) => c.args[0] === 'pr').map((c) => c.args[2]);
+    expect(targets).toEqual([URL, URL, URL, URL]); // files, diff, description, comment
+    const byNumber = mockGh();
+    await prChanged(byNumber, reviewer(PASS), { data: { url: undefined } });
+    expect(byNumber.comments[0].pr).toBe('42');
+  });
+
+  it("reviews a PR of another repo without running checks on this folder's files, and says so", async () => {
     const gh = mockGh();
-    const r = await prChanged(gh, reviewer(PASS));
-    expect(r.repos).toEqual([root.split('/').pop()]);
+    const rv = reviewer(PASS);
+    const r = await prChanged(gh, rv, { pieces: failing, git: remote('acme/home') });
+    expect(r.decision).toBe('allow');
+    expect(rv.seen.calls).toBe(1);
+    expect(r.checks.map((c) => c.name)).toEqual(['pr-review']);
+    for (const text of [r.systemMessage, r.additionalContext, gh.comments[0].body]) expect(text).toContain('checks were not run');
+    expect(r.systemMessage).toContain('acme/widgets');
+  });
+
+  it("leaves the audit of this folder's repo out of the comment on another repo's PR", async () => {
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, 'repo-audit.json'), JSON.stringify({ repos: { [root]: { at: Date.now(), ok: false, failures: [{ pieceId: 'repo-protection', output: 'no CODEOWNERS' }] } } }));
+    const gh = mockGh();
+    await prChanged(gh, reviewer(PASS), { git: remote('acme/home') });
+    expect(gh.comments[0].body).not.toContain('no CODEOWNERS');
+  });
+
+  it('runs the checks when the folder has no remotes, and also says so when git cannot list them', async () => {
+    const none = await prChanged(mockGh(), reviewer(PASS), { pieces: failing, git: (args) => (args[0] === 'remote' ? '' : root) });
+    expect(none.reason).toContain('Check failed (pr-size)');
+    expect(none.escalation).toBeUndefined();
+    const broken = await prChanged(mockGh(), reviewer(PASS), { pieces: failing, git: (args) => { if (args[0] === 'remote') throw new Error('git broke'); return root; } });
+    expect(broken.reason).toContain('Check failed (pr-size)');
+    expect(broken.escalation).toContain('git broke');
+  });
+
+  it('runs the checks when any remote is the repo of the PR, whatever its case or form', async () => {
+    for (const git of [remote('Acme/Widgets'), (args) => (args[0] === 'remote' ? 'origin\tgit@github.com:me/widgets.git (fetch)\nupstream\tgit@github.com:acme/widgets.git (fetch)\n' : root)]) {
+      const r = await prChanged(mockGh(), reviewer(PASS), { pieces: failing, git });
+      expect(r.decision).toBe('block');
+      expect(r.reason).toContain('Check failed (pr-size)');
+    }
   });
 });
 
