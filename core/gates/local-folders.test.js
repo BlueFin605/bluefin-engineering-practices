@@ -159,8 +159,10 @@ describe('local folder check', () => {
     git(['checkout', '-q', '-b', 'topic'], `${main}/mod`);
     commit('m2', `${main}/mod`);
     git(['remote', 'remove', 'origin'], `${main}/broken`);
+    git(['worktree', 'add', '-q', '-b', 'mine', `${base}/wt`], `${main}/mod`);
+    for (const cwd of [`${main}/mod`, `${base}/wt`]) expect(await report(cwd)).toContain('main folder is on topic, not master');
     const out = await report();
-    expect(out).toContain('submodule mod: 1 commit ahead of its pin; on topic, not master; commits on no remote: topic');
+    expect(out).toContain('submodule mod: 1 commit ahead of its pin; on topic, not master; commits on no remote: mine, topic');
     expect(out).toMatch(/submodule broken: could not be checked \(.*origin/);
   });
 

@@ -77,8 +77,10 @@ async function checkLocalFolders(ctx, pieces) {
     /** @type {HandlerResult} */
     const result = { decision: 'allow', checks: gate.results.map((r) => ({ name: r.pieceId, command: r.command, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut })) };
     const failed = gate.results.filter((r) => r.exitCode !== 0 && !r.timedOut);
+    const unfinished = [...gate.skipped, ...gate.results.filter((r) => r.timedOut)].map((r) => r.pieceId);
+    if (unfinished.length > 0) result.escalation = `local folder check did not finish: ${unfinished.join(', ')}`;
     if (failed.length > 0) {
-      result.additionalContext = `Local folders (advisory, nothing is blocked): work was left behind on this machine. In your first reply, tell the human (${ctx.escalateTo ?? 'the human owner'}) in one or two lines, then carry on with their request. Do not clean up what this session did not make unless they ask.\n\n${failed.map((r) => tail(r.output, TAIL_LINES)).join('\n')}`;
+      result.additionalContext = `Local folders (advisory, nothing is blocked): a check of this machine has something to report. In your first reply, tell the human (${ctx.escalateTo ?? 'the human owner'}) in one or two lines, then carry on with their request. Do not clean up what this session did not make unless they ask.\n\n${failed.map((r) => `${r.pieceId}: ${tail(r.output, TAIL_LINES) || `exited with code ${r.exitCode}`}`).join('\n')}`;
     }
     return result;
   } catch (err) {

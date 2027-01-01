@@ -156,6 +156,25 @@ describe('checks that run every session', () => {
     expect(auditAdvisory({ stateDir: state, cwd: work }, work)).toBe('');
   });
 
+  it('says so when the check times out, and still allows', async () => {
+    write('audit.js', 'setTimeout(() => {}, 30000);');
+    const r = await start({ checkTimeoutMs: 1000 });
+    expect(r.exitCode).toBe(0);
+    expect(readFileSync(`${state}/events.jsonl`, 'utf8')).toContain('local folder check did not finish: folders');
+  });
+
+  it('reports beside the daily audit, and only the audit is cached', async () => {
+    write('daily.js', "console.error('no ruleset');process.exit(1);");
+    write('pack/audit.md', `---\nid: daily\nevents: [session.started]\ncheck: node ${base}/daily.js\nwhy: w.\n---\nAudit.\n`);
+    write('FAIL', '1', work);
+    const out = (await start()).output.hookSpecificOutput.additionalContext;
+    expect(out).toContain('no ruleset');
+    expect(out).toContain('no CODEOWNERS');
+    const cached = readFileSync(`${state}/repo-audit.json`, 'utf8');
+    expect(cached).toContain('no ruleset');
+    expect(cached).not.toContain('no CODEOWNERS');
+  });
+
   it('does not run again when a session is compacted', async () => {
     await start({}, { source: 'compact' });
     expect(runs()).toBe(0);

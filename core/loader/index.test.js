@@ -174,9 +174,11 @@ describe('shipped definition-of-done selection', () => {
 
 describe('every: frontmatter', () => {
   it('accepts only "session"', () => {
-    expect(parsePiece(piece('id: a\nevents: [x]\nevery: session'), 'a.md').every).toBe('session');
+    expect(parsePiece(piece('id: a\nevents: [session.started]\ncheck: run\nevery: session'), 'a.md').every).toBe('session');
     expect(parsePiece(piece('id: a\nevents: [x]'), 'a.md').every).toBeUndefined();
     expect(() => parsePiece(piece('id: a\nevents: [x]\nevery: hour'), 'a.md')).toThrow(/"every" must be "session"/);
+    expect(() => parsePiece(piece('id: a\nevents: [session.started]\nevery: session'), 'a.md')).toThrow(/"every" needs a "check"/);
+    expect(() => parsePiece(piece('id: a\nevents: [x]\ncheck: run\nevery: session'), 'a.md')).toThrow(/"every" needs a "check"/);
   });
 });
 

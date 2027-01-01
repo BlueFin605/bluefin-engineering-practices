@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Local folder check: reports what merged pull requests left behind in the main folder, its linked worktrees and
@@ -174,8 +174,8 @@ async function surveySubmodules(root, base) {
 export async function inspect(cwd) {
   try {
     const first = (await worktrees(cwd))[0].path;
-    // git lists a submodule's main worktree as its git directory, which is no folder to look at.
-    const root = existsSync(join(first, '.git')) ? first : await git(['rev-parse', '--show-toplevel'], cwd);
+    // git lists a submodule's main worktree as its git directory; the folder itself is in `core.worktree`.
+    const root = existsSync(join(first, '.git')) ? first : resolve(first, await git(['config', 'core.worktree'], cwd));
     const s = await survey(root);
     const subs = await surveySubmodules(root, s.base).catch((err) => [{ path: '', line: `- submodules could not be checked (${reason(err)})`, fetched: true }]);
     const unreached = [...(s.fetched ? [] : ['the main folder']), ...subs.filter((m) => !m.fetched).map((m) => m.path)];

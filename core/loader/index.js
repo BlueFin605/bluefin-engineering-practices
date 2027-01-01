@@ -86,6 +86,7 @@ export function parsePiece(text, file) {
     throw fail('"source" must be a string of the form <path>[#<heading>]');
   }
   if (fm.every !== undefined && fm.every !== 'session') throw fail('"every" must be "session"');
+  if (fm.every && !(fm.check && fm.events.includes('session.started'))) throw fail('"every" needs a "check" on the session.started event');
   for (const key of ['why', 'origin']) {
     if (fm[key] !== undefined && (typeof fm[key] !== 'string' || fm[key].trim() === '')) {
       throw fail(`"${key}" must be a non-empty string`);
