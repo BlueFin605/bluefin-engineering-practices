@@ -160,6 +160,86 @@ function unwrap(input, ps) {
   return { tokens: [] };
 }
 
+/** Words that assign the `NAME=value`s after them in the shell itself. */
+const ASSIGNERS = new Set(['export', 'declare', 'local', 'readonly', 'typeset']);
+/** Shell keywords that can come before an assignment in the same segment (`then B=x`). */
+const KEYWORDS = new Set(['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until']);
+/** Commands that set, or clear, the variables named in their arguments to something not known here. */
+const SETTERS = new Set(['read', 'unset', 'mapfile', 'readarray']);
+/** A variable in a word: `$X`, `${X}`; PowerShell also `$env:X`, `${env:X}`. */
+const BASH_VAR = /\$(?:\{(\w+)\}|(\w+))/g;
+const PS_VAR = /\$(?:\{((?:env:)?\w+)\}|((?:env:)?\w+))/gi;
+
+/**
+ * Shell variables whose value is known; `undefined` for one that was set to something only the shell can work out.
+ * @typedef {Map<string, string|undefined>} Vars
+ */
+
+/**
+ * A folder word with its variables and leading `~` replaced, or the word as written when any part of it is
+ * only known when the command runs.
+ * @param {string} word
+ * @param {{vars: Vars, env: Record<string, string|undefined>, dir: string, ps: boolean}} scope
+ * @returns {string}
+ */
+function expandFolder(word, { vars, env, dir, ps }) {
+  const home = env.HOME ?? env.USERPROFILE;
+  let known = true;
+  const text = word.replace(ps ? PS_VAR : BASH_VAR, (_, braced, bare) => {
+    const name = ps ? (braced ?? bare).toLowerCase() : (braced ?? bare);
+    /** @type {string|undefined} */
+    let value;
+    if (vars.has(name)) value = vars.get(name);
+    else if (name === (ps ? 'pwd' : 'PWD')) value = dir;
+    else if (name === (ps ? 'home' : 'HOME')) value = home;
+    else if (!ps) value = env[name];
+    else if (name.startsWith('env:')) value = env[(braced ?? bare).slice('env:'.length)];
+    if (value === undefined) known = false;
+    return value ?? '';
+  });
+  if (!known || /[$`]/.test(text)) return word;
+  return home && /^~(?=[\\/]|$)/.test(text) ? home + text.slice(1) : text;
+}
+
+/**
+ * Record the variables a segment sets for the commands after it. `NAME=x program` sets nothing that lasts.
+ * @param {string[]} segment
+ * @param {{vars: Vars, env: Record<string, string|undefined>, dir: string, ps: boolean}} scope
+ */
+function recordVariables(segment, scope) {
+  /** @param {string} name @param {string|undefined} value */
+  const set = (name, value) => {
+    const text = value === undefined ? undefined : expandFolder(value, scope);
+    scope.vars.set(name, text === undefined || /[$`]/.test(text) ? undefined : text);
+  };
+  if (scope.ps) {
+    const loop = /^foreach\s*\(\s*\$(\w+)\s+in\b/i.exec(segment.join(' '));
+    if (loop) set(loop[1].toLowerCase(), undefined);
+    const m = /^\$((?:env:)?\w+)((?:[-+*/%]|\?\?)?=)?(.*)$/is.exec(segment[0]);
+    if (!m) return;
+    const op = m[2] ?? (!m[3] && PS_ASSIGN_OP.test(segment[1] ?? '') ? segment[1] : undefined);
+    if (op === undefined) return;
+    const values = m[2] ? [...(m[3] ? [m[3]] : []), ...segment.slice(1)] : segment.slice(2);
+    // More than one word, an expression, or a bare word (which may be a command: quotes are gone by now) is a
+    // value PowerShell works out. Only text that looks like a path is taken as one.
+    const plain = op === '=' && values.length === 1 && /[\\/.~$]/.test(values[0]) && !/^[([@]|\.(?:ps1|exe|cmd|bat)$/i.test(values[0]);
+    set(m[1].toLowerCase(), plain ? values[0] : undefined);
+    return;
+  }
+  let at = 0;
+  while (KEYWORDS.has(segment[at])) at += 1;
+  const rest = segment.slice(at);
+  if ((rest[0] === 'for' || rest[0] === 'select') && rest[1]) return set(rest[1], undefined);
+  if (SETTERS.has(rest[0])) {
+    for (const t of rest.slice(1)) if (/^[A-Za-z_]\w*$/.test(t)) set(t, undefined);
+    return;
+  }
+  const words = ASSIGNERS.has(rest[0]) ? rest.slice(1).filter((t) => t.includes('=')) : rest;
+  const pairs = words.map((t) => /^([A-Za-z_]\w*)(\+?)=(.*)$/s.exec(t));
+  if (pairs.some((p) => p === null)) return;
+  for (const p of pairs) if (p) set(p[1], p[2] ? undefined : p[3]);
+}
+
 /**
  * Parse a command line into its commands, tracking `cd <dir>` between segments and `git -C <dir>`.
  * Programs are normalised (see `unwrap` and `programName`); nested shell scripts (`bash -c`,
@@ -169,9 +249,11 @@ function unwrap(input, ps) {
  * command it belongs to. `hidden` collects text that will run but cannot be parsed here: the arguments of
  * `eval`, `Invoke-Expression` and `Start-Process`. `computed` collects command lines whose program is
  * worked out at run time (`$g push`, `"$G" pr merge`, PowerShell `& $g push`), which cannot be checked.
+ * Variables in those folders are replaced when their value is known: set earlier in the line to plain text,
+ * or in the environment (`opts.env`, default the hook's own). Otherwise the folder is kept as written.
  * @param {string} command
  * @param {string} cwd
- * @param {{dialect?: Dialect, depth?: number}} [opts]
+ * @param {{dialect?: Dialect, depth?: number, env?: Record<string, string|undefined>, vars?: Vars}} [opts]
  * @returns {{commands: ShellCommand[], hidden: string[], computed: string[]}}
  * @throws {Error} When shells or substitutions are nested deeper than MAX_DEPTH.
  */
@@ -184,6 +266,15 @@ export function parseShell(command, cwd, opts = {}) {
   /** @type {string[]} */
   const computed = [];
   let dir = cwd;
+  const env = opts.env ?? process.env;
+  /**
+   * A nested script or substitution sees these, and keeps what it sets to itself. A script gets unexported
+   * ones too: in `bash -c "cd $B"` the outer shell fills them in, and quotes are gone by now.
+   * @type {Vars}
+   */
+  const vars = new Map(opts.vars);
+  /** @param {string} base @param {string} word */
+  const folder = (base, word) => resolve(base, nativePath(expandFolder(word, { vars, env, dir, ps })));
   /** @type {ShellCommand[]} */
   const out = [];
   /** @param {{commands: ShellCommand[], hidden: string[], computed: string[]}} inner */
@@ -202,16 +293,16 @@ export function parseShell(command, cwd, opts = {}) {
     if (tokens.length > 0) {
       if (CD.has(tokens[0])) {
         const target = tokens.slice(1).find((x) => !x.startsWith('-'));
-        if (target && target !== '-') dir = resolve(dir, nativePath(target));
+        if (target && target !== '-') dir = folder(dir, target);
       } else if (tokens[0] === 'git') {
         let at = 1;
         let where = dir;
         while (at < tokens.length && tokens[at].startsWith('-')) {
           const opt = tokens[at];
           const value = tokens[at + 1];
-          if (opt === '-C' && value) where = resolve(where, nativePath(value));
-          else if (opt === '--git-dir' && value) where = resolve(where, nativePath(value));
-          else if (opt.startsWith('--git-dir=')) where = resolve(where, nativePath(opt.slice('--git-dir='.length)));
+          if (opt === '-C' && value) where = folder(where, value);
+          else if (opt === '--git-dir' && value) where = folder(where, value);
+          else if (opt.startsWith('--git-dir=')) where = folder(where, opt.slice('--git-dir='.length));
           at += GIT_VALUE_OPTIONS.has(opt) ? 2 : 1;
         }
         out.push({ program: 'git', sub: tokens[at], args: tokens.slice(at + 1), dir: where });
@@ -220,7 +311,7 @@ export function parseShell(command, cwd, opts = {}) {
       }
     }
     for (const n of u.nested ?? []) visit(n, level + 1);
-    if (u.script) take(parseShell(u.script.text, dir, { dialect: u.script.dialect, depth: depth + 1 }));
+    if (u.script) take(parseShell(u.script.text, dir, { dialect: u.script.dialect, depth: depth + 1, env, vars }));
   };
   /** @type {{text: string, segment: number}[]} */
   const substitutions = [];
@@ -229,12 +320,13 @@ export function parseShell(command, cwd, opts = {}) {
   /** Parse the substitutions that run before segment `upTo`, in the directory then in force. @param {number} upTo */
   const substitute = (upTo) => {
     for (; next < substitutions.length && substitutions[next].segment <= upTo; next += 1) {
-      take(parseShell(substitutions[next].text, dir, { dialect: opts.dialect, depth: depth + 1 }));
+      take(parseShell(substitutions[next].text, dir, { dialect: opts.dialect, depth: depth + 1, env, vars }));
     }
   };
   segments.forEach((segment, index) => {
     substitute(index);
     visit(segment, depth);
+    recordVariables(segment, { vars, env, dir, ps });
   });
   substitute(Infinity);
   return { commands: out, hidden, computed };
@@ -246,7 +338,7 @@ export function parseShell(command, cwd, opts = {}) {
  * (`echo "git push origin master"`) is never mistaken for a command.
  * @param {string} command
  * @param {string} cwd
- * @param {{dialect?: Dialect}} [opts]
+ * @param {{dialect?: Dialect, env?: Record<string, string|undefined>}} [opts]
  * @returns {ShellCommand[]}
  */
 export function shellCommands(command, cwd, opts = {}) {

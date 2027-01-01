@@ -96,6 +96,33 @@ describe('review', () => {
     expect(r.reason).toContain('login required');
   });
 
+  it("gives Claude's own error when it exits non-zero with it on stdout (an expired login)", async () => {
+    const message = 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again';
+    const stdout = JSON.stringify([{ type: 'system', subtype: 'init' }, { type: 'result', subtype: 'success', is_error: true, result: message }]);
+    expect(await run(stubSpawn({ code: 1, stdout }))).toEqual({ ok: false, reason: `claude exited with code 1: ${message}` });
+  });
+
+  it("prefers Claude's own error to a warning on stderr", async () => {
+    const r = await run(stubSpawn({ code: 1, stderr: 'warning: slow disk', stdout: out({ is_error: true, result: 'login expired' }) }));
+    expect(r.reason).toBe('claude exited with code 1: login expired');
+  });
+
+  it('still reports the exit code when stdout holds no error text', async () => {
+    for (const stdout of ['null', '[]', out({ is_error: true, result: undefined })]) {
+      expect(await run(stubSpawn({ code: 1, stdout }))).toEqual({ ok: false, reason: 'claude exited with code 1' });
+    }
+  });
+
+  it('gives plain text on stdout when stderr is empty', async () => {
+    expect((await run(stubSpawn({ code: 1, stdout: 'unknown option --x\n' }))).reason).toBe('claude exited with code 1: unknown option --x');
+    expect((await run(stubSpawn({ code: 1, stdout: 'noise', stderr: 'real' }))).reason).toBe('claude exited with code 1: real');
+  });
+
+  it('never passes a non-zero exit, even with a passing verdict on stdout', async () => {
+    const r = await run(stubSpawn({ code: 1, stdout: out({ structured_output: { pass: true, findings: [] }, result: 'fine' }) }));
+    expect(r.ok).toBe(false);
+  });
+
   it('is unavailable on timeout, and kills the child', async () => {
     const stub = stubSpawn({ hang: true });
     const r = await run(stub, { timeoutMs: 20 });

@@ -20,6 +20,58 @@ describe('shellCommands', () => {
   });
 });
 
+describe('shellCommands folders given as variables (BEP-178)', () => {
+  const env = { HOME: resolve('/home/me'), REPOS: resolve('/repos') };
+  const dirs = (command, opts) => shellCommands(command, CWD, { env, ...opts }).filter((c) => c.program === 'git').map((c) => c.dir);
+  const ps = { dialect: 'powershell' };
+  it.each([
+    ['B=../other\ncd "$B" && git push', resolve(CWD, '../other')],
+    ['B=../other; git -C "$B" push', resolve(CWD, '../other')],
+    ['B=../other; git -C ${B}/sub push', resolve(CWD, '../other/sub')],
+    ['A=..; B=$A/other; cd $B; git push', resolve(CWD, '../other')],
+    ['export B=../other; cd $B; git push', resolve(CWD, '../other')],
+    ['B=one; B=two; cd $B; git push', resolve(CWD, 'two')],
+    ['B=sub; (cd $B && git push)', resolve(CWD, 'sub')],
+    ['B=sub; bash -c "cd $B && git push"', resolve(CWD, 'sub')],
+    ['B=one; if x; then B=two; fi; cd $B; git push', resolve(CWD, 'two')],
+    ['B=sub; echo "$(cd $B && git push)"', resolve(CWD, 'sub')],
+    ['cd $REPOS/x; git push', resolve('/repos/x')],
+    ['cd "$HOME/x"; git push', resolve('/home/me/x')],
+    ['cd ~/x; git push', resolve('/home/me/x')],
+    ['cd sub; cd "$PWD/deep"; git push', resolve(CWD, 'sub/deep')],
+  ])('bash: %s', (command, dir) => {
+    expect(dirs(command)).toEqual([dir]);
+  });
+  it.each([
+    ["$B = '../other'; Set-Location $B; git push", resolve(CWD, '../other')],
+    ["$b='../other'; git -C $B push", resolve(CWD, '../other')],
+    ['cd "$env:REPOS/x"; git push', resolve('/repos/x')],
+    ["$env:REPOS = './sub'; cd $env:REPOS; git push", resolve(CWD, 'sub')],
+  ])('powershell: %s', (command, dir) => {
+    expect(dirs(command, ps)).toEqual([dir]);
+  });
+  it.each([
+    ['cd $NOPE; git push', '$NOPE'],
+    ['REPOS=$(pick); cd $REPOS; git push', '$REPOS'],
+    ['B=x; B+=y; cd $B; git push', '$B'],
+    ['cd ${B:-x}; git push', '${B:-x}'],
+    ['B=x true; cd $B; git push', '$B'],
+    ['B=x; for B in a b; do cd $B; git push; done', '$B'],
+    ['REPOS=x; read -r REPOS; cd $REPOS; git push', '$REPOS'],
+    ['unset REPOS; cd $REPOS; git push', '$REPOS'],
+  ])('leaves a folder it cannot work out as written: %s', (command, dir) => {
+    expect(dirs(command)).toEqual([resolve(CWD, dir)]);
+  });
+  it.each([
+    ['$B = Join-Path .. other; cd $B; git push'],
+    ['$B = pick; cd $B; git push'],
+    ['$B = ./pick.ps1; cd $B; git push'],
+    ["$B = './x'; foreach ($B in $all) { cd $B; git push }"],
+  ])('leaves a folder PowerShell works out as written: %s', (command) => {
+    expect(dirs(command, ps)).toEqual([resolve(CWD, '$B')]);
+  });
+});
+
 describe('shellCommands program normalisation', () => {
   const programs = (command, opts) => shellCommands(command, CWD, opts).map((c) => [c.program, ...(c.sub === undefined ? [] : [c.sub]), ...c.args]);
   it.each([

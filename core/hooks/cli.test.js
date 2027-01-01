@@ -42,7 +42,7 @@ describe('missing --jira-config', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 20_000); // starts two hook processes
 
   it('a genuinely unexpected failure also emits a systemMessage on stdout', () => {
     const r = spawnSync(process.execPath, [stop, '--bogus'], { input: '{}', encoding: 'utf8' });

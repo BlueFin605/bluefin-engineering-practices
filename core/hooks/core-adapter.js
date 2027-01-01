@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { parseShell, shellCommands } from './git-command.js';
 import { GH_TIMEOUT_MS, execWithRetry } from './retry.js';
@@ -8,6 +9,15 @@ import { GH_TIMEOUT_MS, execWithRetry } from './retry.js';
  * @typedef {(file: string, args: string[], opts: {cwd: string, timeout?: number}) => string} Exec
  */
 
+/**
+ * Node reports a missing working directory as the program missing (`spawnSync gh ENOENT`): say which it was.
+ * @param {unknown} err @param {string} cwd @returns {unknown}
+ */
+export function explainExecError(err, cwd) {
+  if (/** @type {any} */ (err)?.code !== 'ENOENT' || existsSync(cwd)) return err;
+  return new Error(`the folder ${cwd} does not exist`, { cause: err });
+}
+
 /** @type {Exec} */
 export const defaultExec = (file, args, { cwd, timeout = GH_TIMEOUT_MS }) => {
   // Test guard (vitest config sets BEP_TEST): a test that reaches the real runner forgot to inject `exec`.
@@ -16,7 +26,11 @@ export const defaultExec = (file, args, { cwd, timeout = GH_TIMEOUT_MS }) => {
     /** @type {any} */ (globalThis).__bepRealExec = `${file} ${args.join(' ')}`;
     throw new Error(`defaultExec reached under test (${file} ${args.join(' ')}): inject exec`);
   }
-  return execFileSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, timeout, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  try {
+    return execFileSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, timeout, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  } catch (err) {
+    throw explainExecError(err, cwd);
+  }
 };
 
 /** `gh pr view` on a branch that simply has no pull request. */

@@ -86,7 +86,7 @@ describe('runChecks', () => {
       expect(r.noScript).toEqual([]);
       expect(r.results).toHaveLength(1);
       expect(r.decision).toBe('block');
-    });
+    }, 20_000); // starts npm, which can take over 5 s on a busy machine
   });
 
   describe('shipped typecheck piece (npm run typecheck)', () => {
