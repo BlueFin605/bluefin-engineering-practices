@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inspect, submoduleReport } from './local-folders.js';
 
 vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
 
 const ID = ['-c', 'user.email=t@example.com', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', '-c', 'protocol.file.allow=always'];
+let template;
 let base;
 let main;
 const git = (args, cwd = main) => execFileSync('git', [...ID, ...args], { cwd, encoding: 'utf8', windowsHide: true, stdio: 'pipe' }).trim();
@@ -16,15 +17,13 @@ const commit = (name, cwd = main) => {
   git(['add', name], cwd);
   git(['commit', '-q', '-m', name], cwd);
 };
-/** A bare origin with one commit on master, and a clone of it. */
+/** A bare origin with one commit on master, and a clone of it: copies of the template, which is built once. */
 const cloned = (name) => {
-  git(['init', '-q', '--bare', '-b', 'master', `${name}.git`], base);
-  git(['clone', '-q', `${name}.git`, name], base);
   const dir = `${base}/${name}`;
-  git(['checkout', '-q', '-B', 'master'], dir);
-  commit('seed', dir);
-  git(['push', '-q', '-u', 'origin', 'master'], dir);
-  git(['remote', 'set-head', 'origin', 'master'], dir);
+  cpSync(`${template}/seed.git`, `${dir}.git`, { recursive: true });
+  cpSync(`${template}/seed`, dir, { recursive: true });
+  const config = `${dir}/.git/config`;
+  writeFileSync(config, readFileSync(config, 'utf8').replace(/url = .*/, `url = ${dir}.git`));
   return dir;
 };
 /** Merge `branch` with a merge commit and push, as a merged pull request does. */
@@ -35,6 +34,17 @@ const mergePr = (branch) => {
 };
 const report = async (cwd = main) => (await inspect(cwd)).message;
 
+beforeAll(() => {
+  template = mkdtempSync(join(tmpdir(), 'bep-folders-template-')).replace(/\\/g, '/');
+  const dir = `${template}/seed`;
+  git(['init', '-q', '--bare', '-b', 'master', 'seed.git'], template);
+  git(['clone', '-q', `${dir}.git`, 'seed'], template);
+  git(['checkout', '-q', '-B', 'master'], dir);
+  commit('seed', dir);
+  git(['push', '-q', '-u', 'origin', 'master'], dir);
+  git(['remote', 'set-head', 'origin', 'master'], dir);
+});
+afterAll(() => rmSync(template, { recursive: true, force: true }));
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), 'bep-folders-')).replace(/\\/g, '/');
   main = cloned('work');
@@ -60,6 +70,20 @@ describe('local folder check', () => {
     expect(await report()).toContain('master is 1 commit behind origin/master');
     // Report only: the branch itself has not moved.
     expect(git(['log', '--format=%s', 'master'])).toBe('seed');
+  });
+
+  it('fetches again only once the last fetch is 10 minutes old, and never prunes', async () => {
+    git(['push', '-q', 'origin', 'master:refs/heads/topic']);
+    git(['fetch', '-q', 'origin']);
+    git(['config', 'fetch.prune', 'true']);
+    git(['clone', '-q', 'work.git', 'other'], base);
+    commit('b', `${base}/other`);
+    git(['push', '-q', 'origin', 'master', ':topic'], `${base}/other`);
+    expect((await inspect(main)).code).toBe(0);
+    const old = Date.now() / 1000 - 601;
+    utimesSync(`${main}/.git/FETCH_HEAD`, old, old);
+    expect(await report()).toContain('master is 1 commit behind origin/master');
+    expect(git(['branch', '-r'])).toContain('origin/topic');
   });
 
   it('reports merged branches and worktrees, and says which worktree has changes', async () => {
@@ -155,6 +179,7 @@ describe('local folder check', () => {
 
   it('fails open: no origin, not a repository, or an origin that cannot be reached', async () => {
     git(['remote', 'set-url', 'origin', `${base}/missing.git`]);
+    expect(await inspect(main)).toMatchObject({ code: 0, message: expect.stringContaining('tidy (could not fetch for the main folder') });
     git(['checkout', '-q', '-b', 'old']);
     expect(await report()).toMatch(/main folder is on old[\s\S]*could not fetch/);
     // A failed fetch must not count as a recent one.
