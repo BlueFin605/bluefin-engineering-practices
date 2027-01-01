@@ -56,7 +56,7 @@ async function refresh(dir) {
   const mark = await git(['rev-parse', '--path-format=absolute', '--git-path', 'FETCH_HEAD'], dir);
   const last = statSync(mark, { throwIfNoEntry: false });
   if (last && last.size > 0 && Date.now() - last.mtimeMs < FETCH_TTL_MS) return true;
-  return git(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'fetch', '--quiet', '--no-recurse-submodules', 'origin'], dir, FETCH_TIMEOUT_MS).then(() => true, () => false);
+  return git(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'fetch', '--quiet', '--no-prune', '--no-recurse-submodules', 'origin'], dir, FETCH_TIMEOUT_MS).then(() => true, () => false);
 }
 
 /**
@@ -95,8 +95,8 @@ async function survey(dir) {
     const trunk = new Set(lines(line));
     const reachable = new Set(lines(history));
     for (const t of live.filter((w) => reachable.has(w.head) && !trunk.has(w.head))) {
-      const changes = await git(['status', '--porcelain'], t.path).catch(() => 'unknown');
-      mergedTrees.push(changes ? `${t.path} (has changes)` : t.path);
+      const changes = await git(['status', '--porcelain'], t.path).catch(() => null);
+      mergedTrees.push(changes === null ? `${t.path} (status unknown)` : changes ? `${t.path} (has changes)` : t.path);
     }
   }
   return {
@@ -113,8 +113,9 @@ async function survey(dir) {
 }
 
 /**
- * One line on a submodule, or null when it is tidy.
+ * One line on a submodule (null when it is tidy), and whether its origin could be reached.
  * @param {string} root @param {string} path @param {string|undefined} pin The commit the default branch of the parent records.
+ * @returns {Promise<{path: string, line: string|null, fetched: boolean}>}
  */
 async function submoduleLine(root, path, pin) {
   const dir = join(root, path);
@@ -134,9 +135,9 @@ async function submoduleLine(root, path, pin) {
     if (s.mergedBranches.length) parts.push(plural(s.mergedBranches.length, 'merged branch'));
     if (s.prunable.length) parts.push(plural(s.prunable.length, 'prunable worktree'));
     if (s.unpublished.length) parts.push(`commits on no remote: ${named(s.unpublished)}`);
-    return parts.length ? `- submodule ${path}: ${parts.join('; ')}` : null;
+    return { path, line: parts.length ? `- submodule ${path}: ${parts.join('; ')}` : null, fetched: s.fetched };
   } catch (err) {
-    return `- submodule ${path}: could not be checked (${reason(err)})`;
+    return { path, line: `- submodule ${path}: could not be checked (${reason(err)})`, fetched: true };
   }
 }
 
@@ -151,8 +152,8 @@ export function submoduleReport(found) {
   return sorted.length > MAX_SUBMODULES ? [...sorted.slice(0, MAX_SUBMODULES), `- and ${sorted.length - MAX_SUBMODULES} more submodules`] : sorted;
 }
 
-/** @param {string} root @param {string} base @returns {Promise<string[]>} */
-async function submoduleLines(root, base) {
+/** @param {string} root @param {string} base */
+async function surveySubmodules(root, base) {
   if (!existsSync(join(root, '.gitmodules'))) return [];
   const config = await git(['config', '-f', '.gitmodules', '--get-regexp', '\\.path$'], root).catch((err) => {
     if (err.code === 1) return ''; // no submodule is declared
@@ -162,7 +163,7 @@ async function submoduleLines(root, base) {
   if (paths.length === 0) return [];
   const tree = await git(['ls-tree', `refs/remotes/origin/${base}`, '--', ...paths], root);
   const pins = new Map(lines(tree).map((l) => [l.slice(l.indexOf('\t') + 1), l.split(/\s+/)[2]]));
-  return submoduleReport((await Promise.all(paths.map((p) => submoduleLine(root, p, pins.get(p))))).filter((l) => l !== null));
+  return Promise.all(paths.map((p) => submoduleLine(root, p, pins.get(p))));
 }
 
 /**
@@ -176,6 +177,9 @@ export async function inspect(cwd) {
     // git lists a submodule's main worktree as its git directory, which is no folder to look at.
     const root = existsSync(join(first, '.git')) ? first : await git(['rev-parse', '--show-toplevel'], cwd);
     const s = await survey(root);
+    const subs = await surveySubmodules(root, s.base).catch((err) => [{ path: '', line: `- submodules could not be checked (${reason(err)})`, fetched: true }]);
+    const unreached = [...(s.fetched ? [] : ['the main folder']), ...subs.filter((m) => !m.fetched).map((m) => m.path)];
+    const stale = unreached.length > 0 && `could not fetch for ${named(unreached)}, so this uses the last fetched state`;
     const found = [
       s.current !== s.base && `- main folder is on ${s.current || 'a detached commit'}, not ${s.base}`,
       s.behind > 0 && `- ${s.base} is ${plural(s.behind, 'commit')} behind origin/${s.base}`,
@@ -183,10 +187,10 @@ export async function inspect(cwd) {
       s.mergedBranches.length > 0 && `- merged branches: ${named(s.mergedBranches)}`,
       s.prunable.length > 0 && `- prunable worktrees: ${named(s.prunable)}`,
       s.unpublished.length > 0 && `- branches with commits on no remote: ${named(s.unpublished)}`,
-      ...(await submoduleLines(root, s.base).catch((err) => [`- submodules could not be checked (${reason(err)})`])),
+      ...submoduleReport(subs.flatMap((m) => m.line ?? [])),
     ].filter(Boolean);
-    if (found.length === 0) return { code: 0, message: 'ok: local folders are tidy' };
-    if (!s.fetched) found.push('- could not fetch, so this compares with the last fetched state');
+    if (found.length === 0) return { code: 0, message: `ok: local folders are tidy${stale ? ` (${stale})` : ''}` };
+    if (stale) found.push(`- ${stale}`);
     return { code: 1, message: `Left behind in ${root}:\n${found.join('\n')}` };
   } catch (err) {
     return { code: 0, message: `skipped: ${reason(err)}` };
