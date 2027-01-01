@@ -107,10 +107,15 @@ describe('review', () => {
     expect(r.reason).toBe('claude exited with code 1: login expired');
   });
 
-  it('still reports the exit code when stdout is not the expected JSON', async () => {
-    for (const stdout of ['oops', 'null', '[]', out({ is_error: true, result: undefined })]) {
+  it('still reports the exit code when stdout holds no error text', async () => {
+    for (const stdout of ['null', '[]', out({ is_error: true, result: undefined })]) {
       expect(await run(stubSpawn({ code: 1, stdout }))).toEqual({ ok: false, reason: 'claude exited with code 1' });
     }
+  });
+
+  it('gives plain text on stdout when stderr is empty', async () => {
+    expect((await run(stubSpawn({ code: 1, stdout: 'unknown option --x\n' }))).reason).toBe('claude exited with code 1: unknown option --x');
+    expect((await run(stubSpawn({ code: 1, stdout: 'noise', stderr: 'real' }))).reason).toBe('claude exited with code 1: real');
   });
 
   it('never passes a non-zero exit, even with a passing verdict on stdout', async () => {

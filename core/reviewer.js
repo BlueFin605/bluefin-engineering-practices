@@ -137,7 +137,7 @@ function exitDetail(out, errOut) {
     const result = parseOutput(out)?.result;
     if (typeof result === 'string' && result.trim()) return result.trim();
   } catch {
-    // Not JSON: stderr is all there is.
+    return errOut.trim() || out.trim(); // a plain-text crash or usage message
   }
   return errOut.trim();
 }
