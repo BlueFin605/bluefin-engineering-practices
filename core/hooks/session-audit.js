@@ -10,6 +10,9 @@ import { DEFAULT_CHECK_TIMEOUT_MS } from './limits.js';
 // at most once per repo per 24 hours (a repo-wide piece runs once, at the repo root). Results are
 // cached in `repo-audit.json` (state dir). It never blocks: a failure is handed to the model as additionalContext to relay to the human, and the last
 // result is shown as advisory text on `pr.changed`.
+// A piece with `every: session` is about local state, which changes many times a day: it runs at each new session
+// (not after a compaction), once, in the project repo. Its result names local paths, so it is never cached or
+// shown on a pull request.
 
 /** How long an audit result stays valid before the check runs again. */
 export const AUDIT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -63,12 +66,50 @@ function hasGithubOrigin(git, root) {
 }
 
 /**
- * session.started handler. Fails open: any fault is an escalation, never a block.
+ * Run the `every: session` pieces once in the project repo.
+ * @param {HandlerContext} ctx @param {import('../loader/index.js').Piece[]} pieces
+ * @returns {Promise<HandlerResult>}
+ */
+async function checkLocalFolders(ctx, pieces) {
+  if (pieces.length === 0 || ctx.data?.source === 'compact') return { decision: 'allow' };
+  try {
+    const gate = await runChecks(pieces, ['.'], { root: projectRoot(ctx), timeoutMs: ctx.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS, deadline: ctx.deadline });
+    /** @type {HandlerResult} */
+    const result = { decision: 'allow', checks: gate.results.map((r) => ({ name: r.pieceId, command: r.command, exitCode: r.exitCode, durationMs: r.durationMs, timedOut: r.timedOut })) };
+    const failed = gate.results.filter((r) => r.exitCode !== 0 && !r.timedOut);
+    const unfinished = [...gate.skipped, ...gate.results.filter((r) => r.timedOut)].map((r) => r.pieceId);
+    if (unfinished.length > 0) result.escalation = `local folder check did not finish: ${unfinished.join(', ')}`;
+    if (failed.length > 0) {
+      result.additionalContext = `Local folders (advisory, nothing is blocked): a check of this machine has something to report. In your first reply, tell the human (${ctx.escalateTo ?? 'the human owner'}) in one or two lines, then carry on with their request. Do not clean up what this session did not make unless they ask.\n\n${failed.map((r) => `${r.pieceId}: ${tail(r.output, TAIL_LINES) || `exited with code ${r.exitCode}`}`).join('\n')}`;
+    }
+    return result;
+  } catch (err) {
+    return { decision: 'allow', escalation: `local folder check failed to run: ${err instanceof Error ? err.message : err}` };
+  }
+}
+
+/**
+ * session.started handler: the daily repository audit, then the local folder checks. They share one deadline, so the
+ * audit goes first: the checks that run every session must not be able to starve it every time.
  * @param {HandlerContext} ctx
  * @returns {Promise<HandlerResult>}
  */
 export async function sessionStarted(ctx) {
   const pieces = selectPieces(ctx.getPieces(), { event: 'session.started' }).filter((p) => p.check);
+  const audit = await auditRepos(ctx, pieces.filter((p) => p.every !== 'session'));
+  const folders = await checkLocalFolders(ctx, pieces.filter((p) => p.every === 'session'));
+  const checks = [...(folders.checks ?? []), ...(audit.checks ?? [])];
+  const escalation = [folders.escalation, audit.escalation].filter(Boolean).join('; ');
+  const additionalContext = [audit.additionalContext, folders.additionalContext].filter(Boolean).join('\n\n');
+  return { decision: 'allow', ...(checks.length > 0 && { checks }), ...(escalation && { escalation }), ...(additionalContext && { additionalContext }) };
+}
+
+/**
+ * The daily repository audit. Fails open: any fault is an escalation, never a block.
+ * @param {HandlerContext} ctx @param {import('../loader/index.js').Piece[]} pieces
+ * @returns {Promise<HandlerResult>}
+ */
+async function auditRepos(ctx, pieces) {
   if (pieces.length === 0) return { decision: 'allow' };
   const git = ctx.git ?? defaultGit;
   const scans = ctx.scans ?? scanRepos(git, projectRoot(ctx));

@@ -140,6 +140,53 @@ describe('session.started audit', () => {
   });
 });
 
+describe('checks that run every session', () => {
+  beforeEach(() => {
+    rmSync(`${base}/pack/audit.md`);
+    write('pack/folders.md', `---\nid: folders\nevents: [session.started]\nevery: session\ncheck: node ${base}/audit.js\nwhy: Old folders mislead.\n---\nFolders.\n`);
+  });
+
+  it('runs at each new session in the project repo, with no cached result and no PR advisory', async () => {
+    write('FAIL', '1', work);
+    const out = (await start()).output.hookSpecificOutput.additionalContext;
+    expect(out).toContain('Local folders');
+    expect(out).toContain('no CODEOWNERS');
+    await start({}, { session_id: 's2', source: 'resume' });
+    expect(runs()).toBe(2);
+    expect(auditAdvisory({ stateDir: state, cwd: work }, work)).toBe('');
+  });
+
+  it('says so when the check times out, and still allows', async () => {
+    write('audit.js', 'setTimeout(() => {}, 30000);');
+    const r = await start({ checkTimeoutMs: 1000 });
+    expect(r.exitCode).toBe(0);
+    expect(readFileSync(`${state}/events.jsonl`, 'utf8')).toContain('local folder check did not finish: folders');
+  });
+
+  it('reports beside the daily audit, and only the audit is cached', async () => {
+    write('daily.js', "console.error('no ruleset');process.exit(1);");
+    write('pack/audit.md', `---\nid: daily\nevents: [session.started]\ncheck: node ${base}/daily.js\nwhy: w.\n---\nAudit.\n`);
+    write('FAIL', '1', work);
+    const out = (await start()).output.hookSpecificOutput.additionalContext;
+    expect(out).toContain('no ruleset');
+    expect(out).toContain('no CODEOWNERS');
+    const cached = readFileSync(`${state}/repo-audit.json`, 'utf8');
+    expect(cached).toContain('no ruleset');
+    expect(cached).not.toContain('no CODEOWNERS');
+  });
+
+  it('does not run again when a session is compacted', async () => {
+    await start({}, { source: 'compact' });
+    expect(runs()).toBe(0);
+  });
+
+  it('reports nothing once the folders are tidy, and needs no GitHub origin', async () => {
+    git(['remote', 'remove', 'origin']);
+    expect((await start()).output.hookSpecificOutput.additionalContext).not.toContain('Local folders');
+    expect(runs()).toBe(1);
+  });
+});
+
 describe('auditAdvisory', () => {
   it('is empty with no audit record', () => {
     expect(auditAdvisory({ stateDir: state, cwd: work }, work)).toBe('');
