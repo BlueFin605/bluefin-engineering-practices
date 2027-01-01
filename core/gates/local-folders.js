@@ -12,9 +12,9 @@ const GIT_TIMEOUT_MS = 15_000;
 const FETCH_TIMEOUT_MS = 10_000;
 /** A repository fetched this recently is not fetched again. */
 const FETCH_TTL_MS = 10 * 60 * 1000;
-const MAX_NAMES = 5;
-/** The session audit keeps the last 20 lines of a check's output, so the whole report must fit in them. */
-const MAX_SUBMODULES = 10;
+const MAX_NAMES = 3;
+/** The report shares the session's limited context with the practices themselves, so it stays short. */
+const MAX_SUBMODULES = 5;
 
 /** @typedef {{path: string, head: string, prunable: boolean}} Worktree */
 

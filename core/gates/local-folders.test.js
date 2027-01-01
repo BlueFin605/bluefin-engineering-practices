@@ -128,7 +128,7 @@ describe('local folder check', () => {
     commit('a');
     mergePr('b0');
     for (let i = 1; i < 8; i++) git(['branch', `b${i}`, 'b0']);
-    expect(await report()).toContain('merged branches: b0, b1, b2, b3, b4 (+3 more)');
+    expect(await report()).toContain('merged branches: b0, b1, b2 (+5 more)');
   });
 
   it('compares each submodule with the pin on the default branch, and reports its own leftovers', async () => {
@@ -174,9 +174,9 @@ describe('local folder check', () => {
   it('cuts a long submodule list, never the ones off their pin', () => {
     const tidyPin = Array.from({ length: 11 }, (_, i) => `- submodule s${i}: 1 merged branch`);
     const out = submoduleReport([...tidyPin, '- submodule late: not at its pin']);
-    expect(out).toHaveLength(11);
+    expect(out).toHaveLength(6);
     expect(out[0]).toBe('- submodule late: not at its pin');
-    expect(out[10]).toBe('- and 2 more submodules');
+    expect(out[5]).toBe('- and 7 more submodules');
   });
 
   it('fails open: no origin, not a repository, or an origin that cannot be reached', async () => {
