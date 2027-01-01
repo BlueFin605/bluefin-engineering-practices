@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { inspect } from './local-folders.js';
+import { inspect, submoduleReport } from './local-folders.js';
 
 vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
 
@@ -126,10 +126,39 @@ describe('local folder check', () => {
     expect(out).toContain('submodule mod: 1 commit behind its pin; 1 merged branch\n- submodule a-tidy-pin: 1 merged branch');
   });
 
+  it('says when a submodule is ahead of its pin or off its default branch, and when one cannot be checked', async () => {
+    cloned('mod');
+    git(['submodule', 'add', '-q', `${base}/mod.git`, 'mod']);
+    git(['submodule', 'add', '-q', `${base}/mod.git`, 'broken']);
+    git(['commit', '-q', '-m', 'add']);
+    git(['push', '-q', 'origin', 'master']);
+    git(['checkout', '-q', '-b', 'topic'], `${main}/mod`);
+    commit('m2', `${main}/mod`);
+    git(['remote', 'remove', 'origin'], `${main}/broken`);
+    const out = await report();
+    expect(out).toContain('submodule mod: 1 commit ahead of its pin; on topic, not master; commits on no remote: topic');
+    expect(out).toMatch(/submodule broken: could not be checked \(.*origin/);
+  });
+
+  it('says when the submodule list cannot be read', async () => {
+    writeFileSync(`${main}/.gitmodules`, '[broken');
+    expect(await report()).toContain('submodules could not be checked');
+  });
+
+  it('cuts a long submodule list, never the ones off their pin', () => {
+    const tidyPin = Array.from({ length: 11 }, (_, i) => `- submodule s${i}: 1 merged branch`);
+    const out = submoduleReport([...tidyPin, '- submodule late: not at its pin']);
+    expect(out).toHaveLength(11);
+    expect(out[0]).toBe('- submodule late: not at its pin');
+    expect(out[10]).toBe('- and 2 more submodules');
+  });
+
   it('fails open: no origin, not a repository, or an origin that cannot be reached', async () => {
     git(['remote', 'set-url', 'origin', `${base}/missing.git`]);
     git(['checkout', '-q', '-b', 'old']);
     expect(await report()).toMatch(/main folder is on old[\s\S]*could not fetch/);
+    // A failed fetch must not count as a recent one.
+    expect(await report()).toContain('could not fetch');
     git(['remote', 'remove', 'origin']);
     expect(await inspect(main)).toMatchObject({ code: 0, message: expect.stringContaining('skipped') });
     mkdirSync(`${base}/plain`);

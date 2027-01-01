@@ -4,10 +4,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Local folder check: reports what merged pull requests left behind in the main folder, its linked worktrees and
-// its initialised submodules. Run as `node {core}/gates/local-folders.js` by
-// practices/definition-of-done/tidy-after-merge.md at session start. It reports only: its one side effect is a
-// `git fetch`, and it never moves a branch or removes anything. Exit 0 = tidy or skipped, 1 = leftovers found.
-// Any fault skips the check.
+// its initialised submodules. Run as `node {core}/gates/local-folders.js`. It reports only: its one side effect is a
+// `git fetch`, and it never moves a branch or removes anything. Exit 0 = tidy or skipped, 1 = something to report.
+// A fault in the main repository skips the check; a submodule that cannot be read is reported as such.
 
 const GIT_TIMEOUT_MS = 15_000;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -31,6 +30,8 @@ const git = (args, cwd, timeout = GIT_TIMEOUT_MS) =>
   });
 
 const lines = (/** @type {string} */ text) => text.split(/\r?\n/).filter(Boolean);
+/** The last line: execFile puts "Command failed" first and what git said after it. */
+const reason = (/** @type {unknown} */ err) => (err instanceof Error ? err.message : String(err)).trim().split(/\r?\n/).slice(-1)[0];
 const plural = (/** @type {number} */ n, /** @type {string} */ word) => `${n} ${word}${n === 1 ? '' : word.endsWith('h') ? 'es' : 's'}`;
 const named = (/** @type {string[]} */ names) => names.slice(0, MAX_NAMES).join(', ') + (names.length > MAX_NAMES ? ` (+${names.length - MAX_NAMES} more)` : '');
 
@@ -50,10 +51,11 @@ async function defaultBranch(dir) {
   throw new Error('the default branch of origin is unknown');
 }
 
-/** @param {string} dir @returns {Promise<boolean>} false when origin could not be reached. */
+/** @param {string} dir @returns {Promise<boolean>} false when origin could not be reached. A failed fetch leaves FETCH_HEAD empty. */
 async function refresh(dir) {
   const mark = await git(['rev-parse', '--path-format=absolute', '--git-path', 'FETCH_HEAD'], dir);
-  if (existsSync(mark) && Date.now() - statSync(mark).mtimeMs < FETCH_TTL_MS) return true;
+  const last = statSync(mark, { throwIfNoEntry: false });
+  if (last && last.size > 0 && Date.now() - last.mtimeMs < FETCH_TTL_MS) return true;
   return git(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'fetch', '--quiet', '--no-recurse-submodules', 'origin'], dir, FETCH_TIMEOUT_MS).then(() => true, () => false);
 }
 
@@ -103,6 +105,7 @@ async function survey(dir) {
     fetched,
     behind: branches.some((b) => b.name === base) ? Number(await git(['rev-list', '--count', `refs/heads/${base}..${remote}`], dir)) : 0,
     mergedTrees,
+    // A branch that was only just created, with no worktree, counts as merged too: it holds nothing of its own.
     mergedBranches: branches.filter((b) => merged.has(b.name) && b.name !== base && b.name !== current && !inUse.has(b.path)).map((b) => b.name),
     prunable: linked.filter((t) => t.prunable).map((t) => t.path),
     unpublished: branches.filter((b) => local.has(b.sha)).map((b) => b.name),
@@ -110,7 +113,7 @@ async function survey(dir) {
 }
 
 /**
- * One line on a submodule, or null when it is tidy or cannot be read.
+ * One line on a submodule, or null when it is tidy.
  * @param {string} root @param {string} path @param {string|undefined} pin The commit the default branch of the parent records.
  */
 async function submoduleLine(root, path, pin) {
@@ -132,24 +135,34 @@ async function submoduleLine(root, path, pin) {
     if (s.prunable.length) parts.push(plural(s.prunable.length, 'prunable worktree'));
     if (s.unpublished.length) parts.push(`commits on no remote: ${named(s.unpublished)}`);
     return parts.length ? `- submodule ${path}: ${parts.join('; ')}` : null;
-  } catch {
-    return null;
+  } catch (err) {
+    return `- submodule ${path}: could not be checked (${reason(err)})`;
   }
+}
+
+/**
+ * The submodule lines to show. Out-of-date files matter more than old branches, so submodules off their pin come
+ * first and are the last to be cut.
+ * @param {string[]} found @returns {string[]}
+ */
+export function submoduleReport(found) {
+  const rank = (/** @type {string} */ l) => (/ its pin\b/.test(l) ? 0 : 1);
+  const sorted = [...found].sort((a, b) => rank(a) - rank(b));
+  return sorted.length > MAX_SUBMODULES ? [...sorted.slice(0, MAX_SUBMODULES), `- and ${sorted.length - MAX_SUBMODULES} more submodules`] : sorted;
 }
 
 /** @param {string} root @param {string} base @returns {Promise<string[]>} */
 async function submoduleLines(root, base) {
   if (!existsSync(join(root, '.gitmodules'))) return [];
-  const config = await git(['config', '-f', '.gitmodules', '--get-regexp', '\\.path$'], root).catch(() => '');
+  const config = await git(['config', '-f', '.gitmodules', '--get-regexp', '\\.path$'], root).catch((err) => {
+    if (err.code === 1) return ''; // no submodule is declared
+    throw err;
+  });
   const paths = lines(config).map((l) => l.slice(l.indexOf(' ') + 1)).filter((p) => existsSync(join(root, p, '.git')));
   if (paths.length === 0) return [];
   const tree = await git(['ls-tree', `refs/remotes/origin/${base}`, '--', ...paths], root);
   const pins = new Map(lines(tree).map((l) => [l.slice(l.indexOf('\t') + 1), l.split(/\s+/)[2]]));
-  const found = (await Promise.all(paths.map((p) => submoduleLine(root, p, pins.get(p))))).filter((l) => l !== null);
-  // Out-of-date files matter more than old branches, so those submodules come first and are never the ones cut.
-  const stale = (/** @type {string} */ l) => (/ its pin\b/.test(l) ? 0 : 1);
-  found.sort((a, b) => stale(a) - stale(b));
-  return found.length > MAX_SUBMODULES ? [...found.slice(0, MAX_SUBMODULES), `- and ${found.length - MAX_SUBMODULES} more submodules`] : found;
+  return submoduleReport((await Promise.all(paths.map((p) => submoduleLine(root, p, pins.get(p))))).filter((l) => l !== null));
 }
 
 /**
@@ -170,13 +183,13 @@ export async function inspect(cwd) {
       s.mergedBranches.length > 0 && `- merged branches: ${named(s.mergedBranches)}`,
       s.prunable.length > 0 && `- prunable worktrees: ${named(s.prunable)}`,
       s.unpublished.length > 0 && `- branches with commits on no remote: ${named(s.unpublished)}`,
-      ...(await submoduleLines(root, s.base)),
+      ...(await submoduleLines(root, s.base).catch((err) => [`- submodules could not be checked (${reason(err)})`])),
     ].filter(Boolean);
     if (found.length === 0) return { code: 0, message: 'ok: local folders are tidy' };
     if (!s.fetched) found.push('- could not fetch, so this compares with the last fetched state');
     return { code: 1, message: `Left behind in ${root}:\n${found.join('\n')}` };
   } catch (err) {
-    return { code: 0, message: `skipped: ${(err instanceof Error ? err.message : String(err)).split('\n')[0]}` };
+    return { code: 0, message: `skipped: ${reason(err)}` };
   }
 }
 
