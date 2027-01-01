@@ -22,6 +22,14 @@ describe('explainExecError', () => {
   it('names the folder when that is what is missing, not the program', () => {
     expect(explainExecError(enoent, resolve('/no/such/folder'))).toMatchObject({ message: `the folder ${resolve('/no/such/folder')} does not exist`, cause: enoent });
   });
+  it('is what defaultExec throws for a missing folder', () => {
+    vi.stubEnv('BEP_TEST', '');
+    try {
+      expect(() => defaultExec(process.execPath, ['--version'], { cwd: resolve('/no/such/folder') })).toThrow(/the folder .* does not exist/);
+    } finally {
+      vi.stubEnv('BEP_TEST', '1');
+    }
+  });
   it('leaves every other error alone', () => {
     const other = new Error('boom');
     expect(explainExecError(enoent, process.cwd())).toBe(enoent);

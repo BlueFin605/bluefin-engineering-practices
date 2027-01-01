@@ -60,8 +60,8 @@ Each entry: id, what is not caught, impact, workaround or planned fix.
 
 ### KI-17: A folder worked out at run time is not resolved
 
-- **Not caught:** `cd` and `git -C` folders are resolved from plain assignments earlier in the line and from the environment. A folder from a substitution (`B=$(pick)`), a loop variable, a default (`${B:-x}`) or an earlier tool call is kept as written. Assignments are read in order, whether or not their branch runs, so after `if x; then B=two; fi` the folder is taken to be `two`. In PowerShell only a value that looks like a path is used.
-- **Impact:** a folder kept as written does not exist, so the PR review is skipped with "the folder … does not exist", and a `git push` from it with no refspec is not checked against the protected branches (see KI-8). When a branch did not run, the checks can look at the wrong folder.
+- **Not caught:** `cd` and `git -C` folders are resolved from plain assignments earlier in the line and from the environment. A folder from a substitution (`B=$(pick)`), a loop variable, a default (`${B:-x}`) or an earlier tool call is kept as written. Assignments are read in order, whether or not their branch runs, so after `if x; then B=two; fi` the folder is taken to be `two`. Subshells, pipelines and background commands are not told apart either: an assignment in `(B=two)` or `B=two | cat` counts for the rest of the line. In PowerShell only a value that looks like a path is used.
+- **Impact:** a folder kept as written does not exist, so the PR review is skipped with "the folder … does not exist", and a `git push` from it with no refspec is not checked against the protected branches (see KI-8). When the shell would not have kept an assignment, the checks can look at the wrong folder.
 - **Workaround:** write the folder out in the command; server-side branch protection.
 
 ## Failure behavior
