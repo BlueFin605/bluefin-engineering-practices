@@ -101,7 +101,7 @@ Register the two entry scripts as Claude Code hooks in the project's `.claude/se
 }
 ```
 
-`SessionStart` is optional but recommended: with it, the guidance of the pieces on `session.started`, `task.closing`, `action.requested` and `push.requested` reaches the agent at the start of each session (without it, only deny and block reasons carry it); pieces on `session.started` with a `check` run as a repository audit (at most once per repo per 24 hours, never blocking; a failure is reported to the model to pass on) and the session's dirty-file baseline is taken before the first tool call. `SubagentStart` and `SubagentStop` are optional: with them, a failing check in files a still-running background subagent is editing does not block the main agent's Stop (it is reported and logged as `deferred`), and the subagent is gated when it stops. Without them everything behaves as before.
+`SessionStart` is optional but recommended: with it, the guidance of the pieces on `session.started`, `task.closing`, `action.requested` and `push.requested` reaches the agent at the start of each session (without it, only deny and block reasons carry it); pieces on `session.started` with a `check` run as a repository audit (at most once per repo per 24 hours, or at every new session with `every: session`; never blocking; a failure is reported to the model to pass on) and the session's dirty-file baseline is taken before the first tool call. `SubagentStart` and `SubagentStop` are optional: with them, a failing check in files a still-running background subagent is editing does not block the main agent's Stop (it is reported and logged as `deferred`), and the subagent is gated when it stops. Without them everything behaves as before.
 
 Keep the hook `timeout` (seconds) above `deadlineMs` (see Config), so the hook stops its own work before Claude Code would kill it.
 
@@ -166,6 +166,7 @@ Changed code passes the project's linter before work is called done.
 | `paths` | no | Globs matched against changed files. Omitted means the piece applies whatever changed. |
 | `ignore` | no | Globs removed from `paths`, so matching files never select the piece or its package. The generic checks ignore `**/evals/fixtures/**`, which fail on purpose. |
 | `check` | no | Shell command. Exit code 0 passes. Run in the nearest directory holding a `package.json` or `*.csproj`. |
+| `every` | no | Only `session`, and only for a `check` on `session.started`: run it once in the project repo at every new session, instead of once a day per repo. |
 | `why` | no | One sentence saying what goes wrong without the rule. Shown as a `Why: <why>` line at the end of the failure reason when the piece's `check` fails. A piece with a `check` but no `why` logs a warning (shown once per distinct set, like a bad `source`); text-only pieces do not need one. |
 | `origin` | no | Where the rule came from: an incident, ADR, ticket key or doc (or "general practice"). Informational; the loader keeps it on the piece. Not `source`, which loads text. |
 | `source` | no | `<path>[#<heading>]`: load the guidance text from a markdown file, path relative to the project root (a path outside it is refused). `#<heading>` selects the section from the first heading whose text equals it exactly (after trimming; case-sensitive; headings in fenced code blocks ignored) to the next heading of the same or higher level; without it the whole file minus its frontmatter is used. The piece's own body, if any, follows the sourced text. The project root is `CLAUDE_PROJECT_DIR`, else the outermost repository holding the hook's cwd (a submodule's superproject). A missing file or heading logs a warning, shows a `systemMessage` naming the piece and path once (again only when the set of warnings changes), and falls back to the piece's own body. |
@@ -189,7 +190,7 @@ Each output lists a piece once and is capped (8000 characters at `SessionStart`,
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs. |
 | `pr.changed` | A pull request was opened or its branch was pushed; checks and review re-run. |
 | `plan.written` | A pending `plan.yaml` was written or edited; it is validated, synced and reviewed at once. |
-| `session.started` | A session started, resumed, cleared or compacted; pieces with a `check` run as a repository audit (at most once per repo per 24 hours, never blocking). |
+| `session.started` | A session started, resumed, cleared or compacted; pieces with a `check` run as a repository audit (at most once per repo per 24 hours, or every new session with `every: session`; never blocking). |
 | `push.requested` | The agent is about to run `git push`; a push to, or deletion of, a protected branch (default `master`, `main`; config `protectedBranches`), including by glob refspec, `--all` or `--mirror`, is denied, as is a push to a branch whose PR has already merged. |
 | `action.requested` | The agent is about to run a Bash or PowerShell command (`PreToolUse`); `gh pr merge`, `gh workflow run`, `gh run rerun`, `gh api` merge and dispatch routes and any config `humanOnlyCommands` are denied, naming the `humanOwner`. |
 | `work.scoped` | An AI-DLC intent was created or its repos changed; advisory check that its description does not name a repo outside its scope. |
@@ -223,7 +224,7 @@ Plan task `owner` values are now `claude` | `human`. A `plan.yaml` using any oth
 
 ## Practices included
 
-`practices/definition-of-done` (branch rule, protected default branch, human-only actions, lint, typecheck, unit tests on the PR, PR size limit, PR description rule, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
+`practices/definition-of-done` (branch rule, tidying after a merge, protected default branch, human-only actions, lint, typecheck, unit tests on the PR, PR size limit, PR description rule, code-review checklist) and `practices/work-breakdown` (plan format, schema, Jira sync). See [SYSDOC.md](SYSDOC.md) for how the pieces fit together.
 
 ## License
 

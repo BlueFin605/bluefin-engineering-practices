@@ -16,6 +16,7 @@ import { parse as parseYaml } from 'yaml';
  * @property {string|undefined} check Optional shell command run by the gate.
  * @property {string} body Guidance text: the text loaded from `source` (if any) followed by the piece's own
  *   markdown after the frontmatter, trimmed. After `loadPieces` this is the resolved text every consumer uses.
+ * @property {'session'} [every] On `session.started`: run the check at every new session instead of once a day per repo.
  * @property {string} [why] One sentence: what goes wrong without the rule. Shown as a "Why:" line when its check fails.
  * @property {string} [origin] Where the rule came from: an incident, ADR, ticket key or doc. Not `source`, which loads text.
  * @property {string} [source] Raw `source: <path>[#<heading>]` frontmatter value, when set.
@@ -84,6 +85,7 @@ export function parsePiece(text, file) {
   if (fm.source !== undefined && (typeof fm.source !== 'string' || fm.source.split('#')[0].trim() === '')) {
     throw fail('"source" must be a string of the form <path>[#<heading>]');
   }
+  if (fm.every !== undefined && fm.every !== 'session') throw fail('"every" must be "session"');
   for (const key of ['why', 'origin']) {
     if (fm[key] !== undefined && (typeof fm[key] !== 'string' || fm[key].trim() === '')) {
       throw fail(`"${key}" must be a non-empty string`);
@@ -96,6 +98,7 @@ export function parsePiece(text, file) {
     ignore: fm.ignore ?? [],
     check: fm.check,
     body: (m[2] ?? '').trim(),
+    ...(fm.every !== undefined && { every: fm.every }),
     ...(fm.why !== undefined && { why: fm.why.trim() }),
     ...(fm.origin !== undefined && { origin: fm.origin.trim() }),
     ...(fm.source !== undefined && { source: fm.source.trim() }),

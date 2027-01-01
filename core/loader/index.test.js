@@ -172,6 +172,14 @@ describe('shipped definition-of-done selection', () => {
   });
 });
 
+describe('every: frontmatter', () => {
+  it('accepts only "session"', () => {
+    expect(parsePiece(piece('id: a\nevents: [x]\nevery: session'), 'a.md').every).toBe('session');
+    expect(parsePiece(piece('id: a\nevents: [x]'), 'a.md').every).toBeUndefined();
+    expect(() => parsePiece(piece('id: a\nevents: [x]\nevery: hour'), 'a.md')).toThrow(/"every" must be "session"/);
+  });
+});
+
 describe('why: and origin: frontmatter', () => {
   it('parses both onto the piece and leaves the rendered text unchanged', () => {
     const p = parsePiece(piece('id: a\nevents: [x]\nwhy: "Skipping it ships bugs."\norigin: BEP-9', 'Do the thing.'), 'a.md');
