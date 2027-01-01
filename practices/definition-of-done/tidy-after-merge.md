@@ -10,8 +10,8 @@ Work in a linked worktree; the main folder stays on the default branch. Once a p
 
 1. Fetches.
 2. Removes its own worktree if clean (`git worktree remove`, never `--force`).
-3. Deletes its merged local branch (`git branch -d`, never `-D`).
-4. Fast-forwards the default branch in the main folder, and updates clean submodules whose pin moved.
+3. Fast-forwards the default branch in the main folder, and updates clean submodules whose pin moved.
+4. Deletes its merged local branch (`git branch -d`, never `-D`); git may refuse this before step 3.
 
 Never discard uncommitted or unpushed work, or touch a branch or worktree that another session or person made: report it. Before giving the human a command to run, check that the folder it names is up to date with the default branch.
 
