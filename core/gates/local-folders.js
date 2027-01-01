@@ -174,8 +174,10 @@ async function surveySubmodules(root, base) {
 export async function inspect(cwd) {
   try {
     const first = (await worktrees(cwd))[0].path;
-    // git lists a submodule's main worktree as its git directory; the folder itself is in `core.worktree`.
-    const root = existsSync(join(first, '.git')) ? first : resolve(first, await git(['config', 'core.worktree'], cwd));
+    // git lists a submodule's main worktree as its git directory; the folder itself is in `core.worktree`. A
+    // repository with a separate git directory has neither, so there the current folder's top level has to do.
+    const outside = () => git(['config', 'core.worktree'], cwd).then((p) => resolve(first, p), () => git(['rev-parse', '--show-toplevel'], cwd));
+    const root = existsSync(join(first, '.git')) ? first : await outside();
     const s = await survey(root);
     const subs = await surveySubmodules(root, s.base).catch((err) => [{ path: '', line: `- submodules could not be checked (${reason(err)})`, fetched: true }]);
     const unreached = [...(s.fetched ? [] : ['the main folder']), ...subs.filter((m) => !m.fetched).map((m) => m.path)];

@@ -166,6 +166,13 @@ describe('local folder check', () => {
     expect(out).toMatch(/submodule broken: could not be checked \(.*origin/);
   });
 
+  it('handles a repository whose git directory is elsewhere', async () => {
+    git(['clone', '-q', '--separate-git-dir', `${base}/elsewhere`, 'work.git', 'split'], base);
+    expect((await inspect(`${base}/split`)).code).toBe(0);
+    git(['checkout', '-q', '-b', 'old'], `${base}/split`);
+    expect(await report(`${base}/split`)).toContain('main folder is on old, not master');
+  });
+
   it('says when the submodule list cannot be read', async () => {
     writeFileSync(`${main}/.gitmodules`, '[broken');
     expect(await report()).toContain('submodules could not be checked');

@@ -89,14 +89,15 @@ async function checkLocalFolders(ctx, pieces) {
 }
 
 /**
- * session.started handler: the local folder checks, then the daily repository audit.
+ * session.started handler: the daily repository audit, then the local folder checks. They share one deadline, so the
+ * audit goes first: the checks that run every session must not be able to starve it every time.
  * @param {HandlerContext} ctx
  * @returns {Promise<HandlerResult>}
  */
 export async function sessionStarted(ctx) {
   const pieces = selectPieces(ctx.getPieces(), { event: 'session.started' }).filter((p) => p.check);
-  const folders = await checkLocalFolders(ctx, pieces.filter((p) => p.every === 'session'));
   const audit = await auditRepos(ctx, pieces.filter((p) => p.every !== 'session'));
+  const folders = await checkLocalFolders(ctx, pieces.filter((p) => p.every === 'session'));
   const checks = [...(folders.checks ?? []), ...(audit.checks ?? [])];
   const escalation = [folders.escalation, audit.escalation].filter(Boolean).join('; ');
   const additionalContext = [audit.additionalContext, folders.additionalContext].filter(Boolean).join('\n\n');
