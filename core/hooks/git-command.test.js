@@ -32,6 +32,8 @@ describe('shellCommands folders given as variables (BEP-178)', () => {
     ['export B=../other; cd $B; git push', resolve(CWD, '../other')],
     ['B=one; B=two; cd $B; git push', resolve(CWD, 'two')],
     ['B=sub; (cd $B && git push)', resolve(CWD, 'sub')],
+    ['B=sub; bash -c "cd $B && git push"', resolve(CWD, 'sub')],
+    ['B=one; if x; then B=two; fi; cd $B; git push', resolve(CWD, 'two')],
     ['B=sub; echo "$(cd $B && git push)"', resolve(CWD, 'sub')],
     ['cd $REPOS/x; git push', resolve('/repos/x')],
     ['cd "$HOME/x"; git push', resolve('/home/me/x')],
@@ -44,7 +46,7 @@ describe('shellCommands folders given as variables (BEP-178)', () => {
     ["$B = '../other'; Set-Location $B; git push", resolve(CWD, '../other')],
     ["$b='../other'; git -C $B push", resolve(CWD, '../other')],
     ['cd "$env:REPOS/x"; git push', resolve('/repos/x')],
-    ["$env:REPOS = 'sub'; cd $env:REPOS; git push", resolve(CWD, 'sub')],
+    ["$env:REPOS = './sub'; cd $env:REPOS; git push", resolve(CWD, 'sub')],
   ])('powershell: %s', (command, dir) => {
     expect(dirs(command, ps)).toEqual([dir]);
   });
@@ -54,11 +56,19 @@ describe('shellCommands folders given as variables (BEP-178)', () => {
     ['B=x; B+=y; cd $B; git push', '$B'],
     ['cd ${B:-x}; git push', '${B:-x}'],
     ['B=x true; cd $B; git push', '$B'],
+    ['B=x; for B in a b; do cd $B; git push; done', '$B'],
+    ['REPOS=x; read -r REPOS; cd $REPOS; git push', '$REPOS'],
+    ['unset REPOS; cd $REPOS; git push', '$REPOS'],
   ])('leaves a folder it cannot work out as written: %s', (command, dir) => {
     expect(dirs(command)).toEqual([resolve(CWD, dir)]);
   });
-  it('does not take a variable computed in PowerShell for its first word', () => {
-    expect(dirs("$B = Join-Path .. other; cd $B; git push", ps)).toEqual([resolve(CWD, '$B')]);
+  it.each([
+    ['$B = Join-Path .. other; cd $B; git push'],
+    ['$B = pick; cd $B; git push'],
+    ['$B = ./pick.ps1; cd $B; git push'],
+    ["$B = './x'; foreach ($B in $all) { cd $B; git push }"],
+  ])('leaves a folder PowerShell works out as written: %s', (command) => {
+    expect(dirs(command, ps)).toEqual([resolve(CWD, '$B')]);
   });
 });
 

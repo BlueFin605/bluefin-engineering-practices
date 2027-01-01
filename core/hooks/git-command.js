@@ -162,6 +162,10 @@ function unwrap(input, ps) {
 
 /** Words that assign the `NAME=value`s after them in the shell itself. */
 const ASSIGNERS = new Set(['export', 'declare', 'local', 'readonly', 'typeset']);
+/** Shell keywords that can come before an assignment in the same segment (`then B=x`). */
+const KEYWORDS = new Set(['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until']);
+/** Commands that set, or clear, the variables named in their arguments to something not known here. */
+const SETTERS = new Set(['read', 'unset', 'mapfile', 'readarray']);
 /** A variable in a word: `$X`, `${X}`; PowerShell also `$env:X`, `${env:X}`. */
 const BASH_VAR = /\$(?:\{(\w+)\}|(\w+))/g;
 const PS_VAR = /\$(?:\{((?:env:)?\w+)\}|((?:env:)?\w+))/gi;
@@ -209,16 +213,28 @@ function recordVariables(segment, scope) {
     scope.vars.set(name, text === undefined || /[$`]/.test(text) ? undefined : text);
   };
   if (scope.ps) {
+    const loop = /^foreach\s*\(\s*\$(\w+)\s+in\b/i.exec(segment.join(' '));
+    if (loop) set(loop[1].toLowerCase(), undefined);
     const m = /^\$((?:env:)?\w+)((?:[-+*/%]|\?\?)?=)?(.*)$/is.exec(segment[0]);
     if (!m) return;
     const op = m[2] ?? (!m[3] && PS_ASSIGN_OP.test(segment[1] ?? '') ? segment[1] : undefined);
     if (op === undefined) return;
     const values = m[2] ? [...(m[3] ? [m[3]] : []), ...segment.slice(1)] : segment.slice(2);
-    // More than one word, or an expression, is a value PowerShell works out.
-    set(m[1].toLowerCase(), op === '=' && values.length === 1 && !/^[([@]/.test(values[0]) ? values[0] : undefined);
+    // More than one word, an expression, or a bare word (which may be a command: quotes are gone by now) is a
+    // value PowerShell works out. Only text that looks like a path is taken as one.
+    const plain = op === '=' && values.length === 1 && /[\\/.~$]/.test(values[0]) && !/^[([@]|\.(?:ps1|exe|cmd|bat)$/i.test(values[0]);
+    set(m[1].toLowerCase(), plain ? values[0] : undefined);
     return;
   }
-  const words = ASSIGNERS.has(segment[0]) ? segment.slice(1).filter((t) => t.includes('=')) : segment;
+  let at = 0;
+  while (KEYWORDS.has(segment[at])) at += 1;
+  const rest = segment.slice(at);
+  if ((rest[0] === 'for' || rest[0] === 'select') && rest[1]) return set(rest[1], undefined);
+  if (SETTERS.has(rest[0])) {
+    for (const t of rest.slice(1)) if (/^[A-Za-z_]\w*$/.test(t)) set(t, undefined);
+    return;
+  }
+  const words = ASSIGNERS.has(rest[0]) ? rest.slice(1).filter((t) => t.includes('=')) : rest;
   const pairs = words.map((t) => /^([A-Za-z_]\w*)(\+?)=(.*)$/s.exec(t));
   if (pairs.some((p) => p === null)) return;
   for (const p of pairs) if (p) set(p[1], p[2] ? undefined : p[3]);
@@ -251,7 +267,11 @@ export function parseShell(command, cwd, opts = {}) {
   const computed = [];
   let dir = cwd;
   const env = opts.env ?? process.env;
-  /** @type {Vars} A nested script or substitution sees these, and keeps what it sets to itself. */
+  /**
+   * A nested script or substitution sees these, and keeps what it sets to itself. A script gets unexported
+   * ones too: in `bash -c "cd $B"` the outer shell fills them in, and quotes are gone by now.
+   * @type {Vars}
+   */
   const vars = new Map(opts.vars);
   /** @param {string} base @param {string} word */
   const folder = (base, word) => resolve(base, nativePath(expandFolder(word, { vars, env, dir, ps })));
