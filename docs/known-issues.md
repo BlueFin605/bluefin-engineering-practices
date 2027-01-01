@@ -58,6 +58,12 @@ Each entry: id, what is not caught, impact, workaround or planned fix.
 - **Impact:** a push from a detached HEAD to a protected branch is not stopped by this guard.
 - **Workaround:** server-side branch protection.
 
+### KI-17: A folder worked out at run time is not resolved
+
+- **Not caught:** `cd` and `git -C` folders are resolved from plain assignments earlier in the line and from the environment. A folder from a substitution (`B=$(pick)`), a loop variable, a default (`${B:-x}`) or an earlier tool call is kept as written. Assignments are read in order, whether or not their branch runs.
+- **Impact:** the folder does not exist, so the PR review is skipped with "the folder … does not exist", and a `git push` from it with no refspec is not checked against the protected branches (see KI-8).
+- **Workaround:** write the folder out in the command; server-side branch protection.
+
 ## Failure behavior
 
 ### KI-9: Infrastructure faults fail open

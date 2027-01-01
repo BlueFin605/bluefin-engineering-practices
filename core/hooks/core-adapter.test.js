@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { defaultExec, findPrCommand, mapEvents } from './core-adapter.js';
+import { defaultExec, explainExecError, findPrCommand, mapEvents } from './core-adapter.js';
 
 const CWD = resolve('/work/repo');
 const bash = (command, extra = {}) => ({ tool_name: 'Bash', cwd: CWD, tool_input: { command }, tool_response: { stdout: '' }, ...extra });
@@ -17,7 +17,26 @@ const mockExec = (reply) => {
   return { exec, calls };
 };
 
+describe('explainExecError', () => {
+  const enoent = Object.assign(new Error('spawnSync gh ENOENT'), { code: 'ENOENT' });
+  it('names the folder when that is what is missing, not the program', () => {
+    expect(explainExecError(enoent, resolve('/no/such/folder'))).toMatchObject({ message: `the folder ${resolve('/no/such/folder')} does not exist`, cause: enoent });
+  });
+  it('leaves every other error alone', () => {
+    const other = new Error('boom');
+    expect(explainExecError(enoent, process.cwd())).toBe(enoent);
+    expect(explainExecError(other, resolve('/no/such/folder'))).toBe(other);
+  });
+});
+
 describe('mapEvents pr.changed', () => {
+  it('looks up the pull request in the folder a variable names', () => {
+    const { exec, calls } = mockExec(view({ number: 42, url: URL, state: 'OPEN' }));
+    const events = mapEvents('PostToolUse', bash('B=../other\ncd "$B" && git push'), { exec });
+    expect(calls[0].cwd).toBe(resolve(CWD, '../other'));
+    expect(events[0].data.repoDir).toBe(resolve(CWD, '../other'));
+  });
+
   it('maps gh pr create using the URL in stdout, without calling gh', () => {
     const { exec, calls } = mockExec('');
     const events = mapEvents('PostToolUse', bash('gh pr create --title x --body y', { tool_response: { stdout: `Creating...\n${URL}\n` } }), { exec });
