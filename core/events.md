@@ -8,7 +8,7 @@ Neutral events raised by the hook entry scripts. Practice pieces subscribe to th
 | `plan.approved` | A human approved the plan; its tickets can move to `Ready`. |
 | `plan.written` | A pending `plan.yaml` was written or edited (`PostToolUse`); it is validated, synced and reviewed at once. |
 | `task.closing` | The agent is trying to end its turn; the Definition-of-Done gate runs the fast checks (lint, typecheck, branch rule) on the files this session edited. |
-| `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit; it never blocks. |
+| `session.started` | A session started, resumed, cleared or compacted. Pieces with a `check` run once per repo per 24 hours as an audit, or at every new session with `every: session`; it never blocks. |
 | `pr.changed` | A pull request was opened or its branch was pushed; the slow checks (unit tests) and code review run. |
 | `action.requested` | The agent is about to run a Bash or PowerShell command (`PreToolUse`); a human-only command (`gh pr merge`, `gh workflow run`, `gh run rerun`, `gh api` merge and dispatch routes, config `humanOnlyCommands`) is denied. |
 | `work.scoped` | An AI-DLC intent was created or its repo set changed (`{recordDir, repos, description}`); advisory scope check. |
@@ -101,10 +101,11 @@ The default handler (`core/hooks/work-scope.js`) reads the submodule names from 
 
 ## session.started
 
-`SessionStart` maps to `session.started {source, repoDir}` (`source` is Claude Code's `startup`, `resume`, `clear` or `compact`). Two things happen on it:
+`SessionStart` maps to `session.started {source, repoDir}` (`source` is Claude Code's `startup`, `resume`, `clear` or `compact`). What happens on it:
 
 - The session-files dirty baseline is taken here (see SYSDOC), so a Bash edit made by the session's first tool call is attributed. Without a `SessionStart` hook the baseline is still taken lazily at the first tool call, as before.
 - Pieces with `events: [session.started]` and a `check` run as a repository audit, in the project repo and each initialised submodule whose `origin` is on GitHub (a repo-wide piece runs once per repo, in the repo root). Each repo is audited at most once per 24 hours; the result, pass or fail, is cached in `repo-audit.json` (state dir). The event never blocks. A failure comes back as `additionalContext` telling the model to tell the human, and is repeated at later session starts until the cached result expires and the check passes. A check that cannot start counts as a failure; a check cut short by the deadline is not cached and runs next time.
+- A checked piece with `every: session` is about local state, which changes many times a day. It runs once, in the project repo, at every `SessionStart` except after a compaction, whatever the `origin`. Its result is never cached and never appended to a pull request comment, because it names local paths. `core/gates/local-folders.js` (the `tidy-after-merge` piece) is the one such check in the pack: it fetches each repository at most every 10 minutes, and does not recognise squash or rebase merges, or a worktree whose branch was merged by fast-forward.
 - The text of the pieces on `session.started`, `task.closing`, `action.requested` and `push.requested` is delivered as `additionalContext` (see "When piece text reaches the agent" above).
 
 On `pr.changed`, the last audit result for the PR's repo is appended to the PR comment as an advisory section (`Repository settings audit`). It is informational and never changes the verdict. Repository settings are not a property of a diff, so they belong here and not on `pr.changed`.

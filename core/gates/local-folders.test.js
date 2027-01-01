@@ -128,7 +128,7 @@ describe('local folder check', () => {
     commit('a');
     mergePr('b0');
     for (let i = 1; i < 8; i++) git(['branch', `b${i}`, 'b0']);
-    expect(await report()).toContain('merged branches: b0, b1, b2, b3, b4 (+3 more)');
+    expect(await report()).toContain('merged branches: b0, b1, b2 (+5 more)');
   });
 
   it('compares each submodule with the pin on the default branch, and reports its own leftovers', async () => {
@@ -159,9 +159,18 @@ describe('local folder check', () => {
     git(['checkout', '-q', '-b', 'topic'], `${main}/mod`);
     commit('m2', `${main}/mod`);
     git(['remote', 'remove', 'origin'], `${main}/broken`);
+    git(['worktree', 'add', '-q', '-b', 'mine', `${base}/wt`], `${main}/mod`);
+    for (const cwd of [`${main}/mod`, `${base}/wt`]) expect(await report(cwd)).toContain('main folder is on topic, not master');
     const out = await report();
-    expect(out).toContain('submodule mod: 1 commit ahead of its pin; on topic, not master; commits on no remote: topic');
+    expect(out).toContain('submodule mod: 1 commit ahead of its pin; on topic, not master; commits on no remote: mine, topic');
     expect(out).toMatch(/submodule broken: could not be checked \(.*origin/);
+  });
+
+  it('handles a repository whose git directory is elsewhere', async () => {
+    git(['clone', '-q', '--separate-git-dir', `${base}/elsewhere`, 'work.git', 'split'], base);
+    expect((await inspect(`${base}/split`)).code).toBe(0);
+    git(['checkout', '-q', '-b', 'old'], `${base}/split`);
+    expect(await report(`${base}/split`)).toContain('main folder is on old, not master');
   });
 
   it('says when the submodule list cannot be read', async () => {
@@ -172,9 +181,9 @@ describe('local folder check', () => {
   it('cuts a long submodule list, never the ones off their pin', () => {
     const tidyPin = Array.from({ length: 11 }, (_, i) => `- submodule s${i}: 1 merged branch`);
     const out = submoduleReport([...tidyPin, '- submodule late: not at its pin']);
-    expect(out).toHaveLength(11);
+    expect(out).toHaveLength(6);
     expect(out[0]).toBe('- submodule late: not at its pin');
-    expect(out[10]).toBe('- and 2 more submodules');
+    expect(out[5]).toBe('- and 7 more submodules');
   });
 
   it('fails open: no origin, not a repository, or an origin that cannot be reached', async () => {

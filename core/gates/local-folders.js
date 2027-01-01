@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Local folder check: reports what merged pull requests left behind in the main folder, its linked worktrees and
@@ -12,9 +12,9 @@ const GIT_TIMEOUT_MS = 15_000;
 const FETCH_TIMEOUT_MS = 10_000;
 /** A repository fetched this recently is not fetched again. */
 const FETCH_TTL_MS = 10 * 60 * 1000;
-const MAX_NAMES = 5;
-/** The session audit keeps the last 20 lines of a check's output, so the whole report must fit in them. */
-const MAX_SUBMODULES = 10;
+const MAX_NAMES = 3;
+/** The report shares the session's limited context with the practices themselves, so it stays short. */
+const MAX_SUBMODULES = 5;
 
 /** @typedef {{path: string, head: string, prunable: boolean}} Worktree */
 
@@ -174,8 +174,10 @@ async function surveySubmodules(root, base) {
 export async function inspect(cwd) {
   try {
     const first = (await worktrees(cwd))[0].path;
-    // git lists a submodule's main worktree as its git directory, which is no folder to look at.
-    const root = existsSync(join(first, '.git')) ? first : await git(['rev-parse', '--show-toplevel'], cwd);
+    // git lists a submodule's main worktree as its git directory; the folder itself is in `core.worktree`. A
+    // repository with a separate git directory has neither, so there the current folder's top level has to do.
+    const findMainFolder = () => git(['config', 'core.worktree'], cwd).then((p) => resolve(first, p), () => git(['rev-parse', '--show-toplevel'], cwd));
+    const root = existsSync(join(first, '.git')) ? first : await findMainFolder();
     const s = await survey(root);
     const subs = await surveySubmodules(root, s.base).catch((err) => [{ path: '', line: `- submodules could not be checked (${reason(err)})`, fetched: true }]);
     const unreached = [...(s.fetched ? [] : ['the main folder']), ...subs.filter((m) => !m.fetched).map((m) => m.path)];
