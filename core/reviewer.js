@@ -129,17 +129,17 @@ function parseOutput(out) {
 
 /**
  * Why claude exited non-zero. With `--output-format json` its own error (such as an expired login) is the
- * result on stdout and stderr is empty.
+ * result on stdout; stderr, which may hold an unrelated warning, is used only when stdout has none.
  * @param {string} out @param {string} errOut @returns {string}
  */
 function exitDetail(out, errOut) {
-  if (errOut.trim()) return errOut.trim();
   try {
     const result = parseOutput(out)?.result;
-    return typeof result === 'string' ? result.trim() : '';
+    if (typeof result === 'string' && result.trim()) return result.trim();
   } catch {
-    return '';
+    // Not JSON: stderr is all there is.
   }
+  return errOut.trim();
 }
 
 /** @param {unknown} text @returns {any} */

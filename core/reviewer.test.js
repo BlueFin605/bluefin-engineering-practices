@@ -102,6 +102,11 @@ describe('review', () => {
     expect(await run(stubSpawn({ code: 1, stdout }))).toEqual({ ok: false, reason: `claude exited with code 1: ${message}` });
   });
 
+  it("prefers Claude's own error to a warning on stderr", async () => {
+    const r = await run(stubSpawn({ code: 1, stderr: 'warning: slow disk', stdout: out({ is_error: true, result: 'login expired' }) }));
+    expect(r.reason).toBe('claude exited with code 1: login expired');
+  });
+
   it('still reports the exit code when stdout is not the expected JSON', async () => {
     for (const stdout of ['oops', 'null', '[]', out({ is_error: true, result: undefined })]) {
       expect(await run(stubSpawn({ code: 1, stdout }))).toEqual({ ok: false, reason: 'claude exited with code 1' });
