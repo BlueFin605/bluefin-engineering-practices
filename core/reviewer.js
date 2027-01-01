@@ -127,6 +127,21 @@ function parseOutput(out) {
   return j;
 }
 
+/**
+ * Why claude exited non-zero. With `--output-format json` its own error (such as an expired login) is the
+ * result on stdout and stderr is empty.
+ * @param {string} out @param {string} errOut @returns {string}
+ */
+function exitDetail(out, errOut) {
+  if (errOut.trim()) return errOut.trim();
+  try {
+    const result = parseOutput(out)?.result;
+    return typeof result === 'string' ? result.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 /** @param {unknown} text @returns {any} */
 function parseLooseJson(text) {
   if (typeof text !== 'string') return undefined;
@@ -223,7 +238,10 @@ export function review(input, opts = {}) {
       unavailable(`timed out after ${Math.round(timeoutMs / 1000)}s`);
     }, timeoutMs);
     child.on('close', (/** @type {number|null} */ code) => {
-      if (code !== 0) return unavailable(`claude exited with code ${code}${errOut.trim() ? `: ${errOut.trim().slice(0, 300)}` : ''}`);
+      if (code !== 0) {
+        const detail = exitDetail(out, errOut);
+        return unavailable(`claude exited with code ${code}${detail && `: ${detail.slice(0, 300)}`}`);
+      }
       /** @type {any} */
       let j;
       try {
